@@ -7080,7 +7080,7 @@ test('vm plans and images print the public catalogs without a token', async () =
     plan: '1vcpu-1gib',
     prices: { hourly: 4.847222, monthly: 3490, yearly: null },
     features: [],
-    permissions: { cpu: 1, memory_gib: 1, disk_gib: 20, bandwidth_mbps: 50, transfer_gib: 50, type_product: 'vm' },
+    permissions: { cpu: 1, memory_gib: 1, disk_gib: 30, bandwidth_mbps: 50, transfer_gib: 50, type_product: 'vm' },
   }];
   const images = [{ id: 'ubuntu-24.04', name: 'Ubuntu', version: '24.04 LTS', default_user: 'ubuntu', default: true }];
   await withCliServer(async (req, res) => {
@@ -7092,7 +7092,7 @@ test('vm plans and images print the public catalogs without a token', async () =
   }, async ({ apiBase, configDir }) => {
     const plansResult = await runCli(['vm', 'plans'], { apiBase, configDir, envApiKey: null });
     assert.equal(plansResult.code, 0, plansResult.stderr);
-    assert.match(plansResult.stdout, /1vcpu-1gib\s+1\s+1 GB\s+20 GB\s+50 Mbps\s+50 GB/);
+    assert.match(plansResult.stdout, /1vcpu-1gib\s+1\s+1 GB\s+30 GB\s+50 Mbps\s+50 GB/);
     assert.match(plansResult.stdout, /R\$\s?34,90/);
 
     const imagesResult = await runCli(['vm', 'images'], { apiBase, configDir, envApiKey: null });
