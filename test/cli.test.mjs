@@ -7023,3 +7023,187 @@ test('Key Value, Cache and Queue examples create with the catalog version and no
     });
   }
 });
+
+test('vm help covers every subcommand, says the vm comes with the agent and has no internal names', async () => {
+  const configDir = await mkdtemp(join(tmpdir(), 'zenifra-cli-'));
+  try {
+    const general = await runCli(['--help'], { configDir });
+    assert.match(general.stdout, /zenifra vm list/);
+    assert.doesNotMatch(general.stdout, /zenifra vm create|zenifra vm images|zenifra vps/);
+
+    const outputs = [];
+    for (const sub of ['', 'create', 'list', 'status', 'start', 'stop', 'restart', 'delete', 'plans']) {
+      const args = sub ? ['vm', sub, '--help'] : ['vm', '--help'];
+      const result = await runCli(args, { configDir });
+      assert.equal(result.code, 0, `${args.join(' ')}\n${result.stderr}`);
+      assert.match(result.stdout, new RegExp(`zenifra vm${sub ? ` ${sub}` : ''}`));
+      assert.match(result.stdout, /Examples:/);
+      outputs.push(result.stdout);
+    }
+    for (const sub of ['status', 'start', 'stop', 'restart', 'delete']) {
+      const result = await runCli(['vm', sub], { configDir });
+      assert.equal(result.code, 1, `vm ${sub}`);
+      assert.match(result.stdout, /Usage:/);
+      assert.equal(result.stderr, '');
+    }
+    assert.match(outputs[0], /Criar VM para utilizacao com Docker/);
+    assert.match(outputs[1], /nasce junto com o agente/);
+    assert.match(outputs[3], /Endereco interno\s+meu-agente-docker\.org_1\.zenifra\.local/);
+    assert.match((await runCli(['projects', '--help'], { configDir })).stdout, /--type <[^>]*\|vm>/);
+    const readme = await readFile(new URL('../README.md', import.meta.url), 'utf8');
+    const vmReadme = readme.slice(readme.indexOf('## Maquinas virtuais'), readme.indexOf('## Metricas de bancos'));
+    assert.match(vmReadme, /zenifra vm list/);
+    for (const text of [...outputs, vmReadme]) {
+      assert.doesNotMatch(text, /kubevirt|longhorn|\bpod\b|cluster|namespace|multus|calico|cloud-init|harbor|pfsense|fde7:/i);
+      assert.doesNotMatch(text, /ipv6|ip publico|--ssh-key|720 horas/i);
+    }
+  } finally {
+    await rm(configDir, { recursive: true, force: true });
+  }
+});
+
+test('vm create does not create: it says the vm comes with the agent, without calling the API', async () => {
+  let requests = 0;
+  await withCliServer(async (req, res) => {
+    requests += 1;
+    jsonResponse(res, 404, { status: 'failed', message: 'not found' });
+  }, async ({ apiBase, configDir }) => {
+    for (const args of [['vm', 'create'], ['vm', 'create', '--org', 'org_1', '--name', 'web', '--plan', '1vcpu-1gib']]) {
+      const result = await runCli(args, { apiBase, configDir });
+      assert.equal(result.code, 1, args.join(' '));
+      assert.match(result.stderr, /A VM nasce junto com o agente de IA: no console, crie o agente e marque "Criar VM para utilizacao com Docker"\./);
+    }
+    assert.equal(requests, 0);
+  });
+});
+
+test('vm plans print exact prices, the yearly price and the disk apart, without a token', async () => {
+  const plans = [{
+    plan: '1vcpu-1gib',
+    display_name: 'VM Essencial',
+    prices: { hourly: 6, monthly: 3490, yearly: 38390 },
+    features: [],
+    permissions: { cpu: 1, memory_gib: 1, bandwidth_mbps: 50, transfer_gib: 50, type_product: 'vm' },
+    disk: { min_gib: 20, default_gib: 20, max_gib: 1024 },
+  }];
+  await withCliServer(async (req, res) => {
+    assert.equal(req.headers.authorization, undefined);
+    assert.equal(req.headers['x-api-key'], undefined);
+    if (req.method === 'GET' && req.url === '/v1/project/vm/plans') return jsonResponse(res, 200, { status: 'success', message: 'ok', data: plans });
+    jsonResponse(res, 404, { status: 'failed', message: 'not found' });
+  }, async ({ apiBase, configDir }) => {
+    const result = await runCli(['vm', 'plans'], { apiBase, configDir, envApiKey: null });
+    assert.equal(result.code, 0, result.stderr);
+    assert.match(result.stdout, /1vcpu-1gib\s+VM Essencial\s+1\s+1 GiB\s+50 Mbps\s+50 GiB\s+R\$\s?0,06\s+R\$\s?34,90\s+R\$\s?383,90/);
+    assert.match(result.stdout, /Nenhum plano inclui disco/);
+    assert.deepEqual(JSON.parse((await runCli(['vm', 'plans', '--json'], { apiBase, configDir, envApiKey: null })).stdout), plans);
+  });
+});
+
+test('vm list asks only for vm projects', async () => {
+  const calls = [];
+  await withCliServer(async (req, res) => {
+    calls.push(`${req.method} ${req.url}`);
+    if (req.url.startsWith('/v1/project?')) {
+      return jsonResponse(res, 200, {
+        status: 'success',
+        data: {
+          projects: [{ id: 'proj_vm', name: 'web', status: 'running', plan: '1vcpu-1gib', type_project: 'vm' }],
+          pagination: { page: 1, pages: 1, total: 1 },
+        },
+      });
+    }
+    jsonResponse(res, 404, { status: 'failed', message: 'not found' });
+  }, async ({ apiBase, configDir }) => {
+    const result = await runCli(['vm', 'list', '--org', 'org_1'], { apiBase, configDir });
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(calls[0], 'GET /v1/project?type=vm&page=1&limit=15');
+    assert.match(result.stdout, /web\s+running\s+1vcpu-1gib/);
+  });
+});
+
+const vmProject = (extra = {}) => ({
+  id: 'p1', name: 'web', status: 'running', plan: '1vcpu-1gib', type_project: 'vm', console_password: 'nao-deve-sair',
+  vm: {
+    image: 'ubuntu-24.04', default_user: 'dev', internal_hostname: 'web.org_1.zenifra.local', disk_gib: 20, bandwidth_mbps: 50,
+    transfer: { period: '2026-11', used_bytes: 1610612736, quota_bytes: 53687091200, throttled: false },
+  },
+  ...extra,
+});
+
+test('vm status shows the internal address, the disk and the transfer use', async () => {
+  let project = vmProject();
+  await withCliServer(async (req, res) => {
+    if (req.method === 'GET' && req.url === '/v1/project/p1') return jsonResponse(res, 200, { status: 'success', data: project });
+    jsonResponse(res, 404, { status: 'failed', message: 'not found' });
+  }, async ({ apiBase, configDir }) => {
+    const run = (...extra) => runCli(['vm', 'status', '--org', 'org_1', '--project', 'p1', ...extra], { apiBase, configDir });
+    const ok = await run();
+    assert.equal(ok.code, 0, ok.stderr);
+    assert.match(ok.stdout, /Usuario\s+dev/);
+    assert.match(ok.stdout, /Endereco interno\s+web\.org_1\.zenifra\.local/);
+    assert.match(ok.stdout, /Disco\s+20 GiB/);
+    assert.match(ok.stdout, /Banda\s+50 Mbps/);
+    assert.match(ok.stdout, /Trafego \(2026-11\)\s+1\.5 GB de 50 GB/);
+    assert.doesNotMatch(ok.stdout, /IPv6|SSH/);
+
+    project = vmProject({ vm: { ...vmProject().vm, bandwidth_mbps: 10, transfer: { ...vmProject().vm.transfer, throttled: true } } });
+    assert.match((await run()).stdout, /10 Mbps \(franquia do mes esgotada\)/);
+
+    project = vmProject({ status: 'creating', vm: { image: 'ubuntu-24.04', default_user: 'dev', internal_hostname: null, disk_gib: 20, bandwidth_mbps: 50, transfer: null } });
+    const creating = await run();
+    assert.equal(creating.code, 0, creating.stderr);
+    assert.match(creating.stdout, /Endereco interno\s+-/);
+    assert.doesNotMatch(creating.stdout, /undefined|NaN/);
+
+    project = vmProject();
+    const json = JSON.parse((await run('--json')).stdout);
+    assert.deepEqual(Object.keys(json).sort(), ['id', 'name', 'plan', 'status', 'type_project', 'vm']);
+    assert.doesNotMatch(JSON.stringify(json), /console_password/);
+  });
+});
+
+test('vm start, stop, restart and delete call the lifecycle routes', async () => {
+  const calls = [];
+  await withCliServer(async (req, res) => {
+    calls.push(`${req.method} ${req.url}`);
+    if (req.method === 'GET') return jsonResponse(res, 200, { status: 'success', data: vmProject() });
+    const status = req.url.endsWith('/stop') ? 'stopped' : 'running';
+    if (req.method === 'DELETE') return jsonResponse(res, 202, { status: 'success', data: { project_id: 'p1', status: 'deleting' } });
+    jsonResponse(res, 202, { status: 'success', data: { project_id: 'p1', status } });
+  }, async ({ apiBase, configDir }) => {
+    const run = (...args) => runCli(['vm', ...args, '--org', 'org_1', '--project', 'p1'], { apiBase, configDir });
+    for (const [action, call, status] of [['start', 'PATCH /v1/project/p1/resume', 'running'], ['stop', 'PATCH /v1/project/p1/stop', 'stopped'], ['restart', 'POST /v1/project/p1/vm/restart', 'running']]) {
+      calls.length = 0;
+      const result = await run(action);
+      assert.equal(result.code, 0, result.stderr);
+      assert.ok(calls.includes(call), `${action}: ${calls}`);
+      assert.match(result.stdout, new RegExp(`VM p1: ${status}`));
+    }
+    calls.length = 0;
+    const refused = await run('delete');
+    assert.equal(refused.code, 1);
+    assert.match(refused.stderr, /exige --yes/);
+    assert.deepEqual(calls, []);
+    const done = await run('delete', '--yes');
+    assert.equal(done.code, 0, done.stderr);
+    assert.ok(calls.includes('DELETE /v1/project/p1'));
+    assert.match(done.stdout, /Exclusao da VM solicitada/);
+  });
+});
+
+test('vm commands refuse projects that are not virtual machines', async () => {
+  const calls = [];
+  await withCliServer(async (req, res) => {
+    calls.push(`${req.method} ${req.url}`);
+    jsonResponse(res, 200, { status: 'success', data: { id: 'h1', name: 'site', status: 'running', type_project: 'http' } });
+  }, async ({ apiBase, configDir }) => {
+    for (const args of [['start'], ['stop'], ['restart'], ['delete', '--yes'], ['status']]) {
+      calls.length = 0;
+      const result = await runCli(['vm', ...args, '--org', 'org_1', '--project', 'h1'], { apiBase, configDir });
+      assert.equal(result.code, 1, args.join(' '));
+      assert.match(result.stderr, /nao e uma maquina virtual/);
+      assert.deepEqual(calls, ['GET /v1/project/h1']);
+    }
+  });
+});

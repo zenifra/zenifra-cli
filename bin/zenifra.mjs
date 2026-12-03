@@ -237,7 +237,7 @@ Usage:
   zenifra git branches --connection <id> --repository <opaque-id> [--json]
   zenifra create project
   zenifra create project --name <name> --plan <plan> [--payment-mode <mode>] --config <json|@file> [--description <text>] [--org <id>] [--json]
-  zenifra projects [--json] [--org <id>] [--type <http|postgresql|mariadb|clickhouse|key-value|cache|queue|job>] [--page <n>] [--limit <n>]
+  zenifra projects [--json] [--org <id>] [--type <http|postgresql|mariadb|clickhouse|key-value|cache|queue|job|vm>] [--page <n>] [--limit <n>]
   zenifra database status --project <id> [--json]
   zenifra database connection --project <id> [--json]
   zenifra database credentials rotate --project <id> [--wait] [--idempotency-key <key>] [--interval <seconds>] [--timeout <seconds>] [--connection-file <path>] [--json]
@@ -259,6 +259,13 @@ Usage:
   zenifra storage keys create --name <name> [--buckets <a,b|*>] [--access <read|read_write|full>] [--allowed-ips <ip,cidr>] [--json]
   zenifra storage keys revoke --access-key <id> --yes [--json]
   zenifra storage usage [--month <YYYY-MM>] [--json]
+  zenifra vm list [--page <n>] [--limit <n>] [--json]
+  zenifra vm status --project <id> [--json]
+  zenifra vm start --project <id> [--json]
+  zenifra vm stop --project <id> [--json]
+  zenifra vm restart --project <id> [--json]
+  zenifra vm delete --project <id> --yes [--json]
+  zenifra vm plans [--json]
   zenifra project info --project <id> [--json]
   zenifra project stop --project <id> [--json]
   zenifra project resume --project <id> [--json]
@@ -746,8 +753,84 @@ const HELP_SPECS = [
     notes: ['A franquia mensal inclui 5 GB de armazenamento e uma cota de requisicoes; o comando mostra quanto dela ja foi usado.'],
   },
   {
+    command: 'vm',
+    usage: 'zenifra vm\n  zenifra vm list [--page <n>] [--limit <n>] [--json]\n  zenifra vm status|start|stop|restart --project <id> [--json]\n  zenifra vm delete --project <id> --yes [--json]\n  zenifra vm plans [--json]',
+    description: 'Gerencia as maquinas virtuais da organizacao. A VM nasce junto com o agente de IA: no console, ao criar o agente, marque "Criar VM para utilizacao com Docker".',
+    examples: ['zenifra vm plans', 'zenifra vm list', 'zenifra vm status --project proj_1'],
+    output: 'Zenifra CLI - vm',
+    notes: ['A VM tem acesso so interno: o agente e os apps da organizacao chegam nela pelas Conexoes, pelo endereco interno.', 'Apagar, parar ou retomar o agente faz o mesmo com a VM dele.', 'Console no navegador, tela da maquina e reinstalacao ficam no console.'],
+  },
+  {
+    command: 'vm create',
+    usage: 'zenifra vm create',
+    description: 'Nao cria VM pelo CLI: a VM nasce junto com o agente de IA. No console, ao criar o agente, marque "Criar VM para utilizacao com Docker".',
+    examples: ['zenifra vm list'],
+    output: 'A VM nasce junto com o agente de IA: no console, crie o agente e marque "Criar VM para utilizacao com Docker".',
+  },
+  {
+    command: 'vm list',
+    usage: 'zenifra vm list [--page <n>] [--limit <n>] [--json]',
+    description: 'Lista as maquinas virtuais da organizacao.',
+    flags: ['--page <n>   Pagina. Padrao: 1.', '--limit <n>  Itens por pagina. Padrao: 15.', '--json       Imprime a resposta em JSON.'],
+    examples: ['zenifra vm list', 'zenifra vm list --page 2 --limit 5'],
+    output: 'ID      Nome               Status   Plano       Tipo\n------  -----------------  -------  ----------  ----\nproj_1  meu-agente-docker  running  1vcpu-2gib  vm',
+    jsonOutput: '{"projects":[{"id":"proj_1","name":"meu-agente-docker","status":"running","plan":"1vcpu-2gib","type_project":"vm"}],"pagination":{"page":1,"pages":1,"total":1}}',
+  },
+  {
+    command: 'vm status',
+    usage: 'zenifra vm status --project <id> [--json]',
+    description: 'Mostra o estado, o endereco interno, o disco e o trafego da maquina virtual.',
+    flags: ['--project <id>  ID da VM.', '--json          Imprime a resposta em JSON.'],
+    examples: ['zenifra vm status --project proj_1'],
+    output: 'Campo              Valor\n-----------------  ----------------------------------------\nID                 proj_1\nNome               meu-agente-docker\nStatus             running\nPlano              1vcpu-2gib\nImagem             ubuntu-24.04\nUsuario            dev\nEndereco interno   meu-agente-docker.org_1.zenifra.local\nDisco              20 GiB\nBanda              100 Mbps\nTrafego (2026-12)  1.5 GB de 200 GB',
+    notes: ['O endereco interno aparece como "-" ate a primeira Conexao com a VM.'],
+  },
+  {
+    command: 'vm start',
+    usage: 'zenifra vm start --project <id> [--json]',
+    description: 'Liga a maquina virtual.',
+    flags: ['--project <id>  ID da VM.', '--json          Imprime a resposta em JSON.'],
+    examples: ['zenifra vm start --project proj_1'],
+    output: 'VM proj_1: running',
+  },
+  {
+    command: 'vm stop',
+    usage: 'zenifra vm stop --project <id> [--json]',
+    description: 'Desliga a maquina virtual.',
+    flags: ['--project <id>  ID da VM.', '--json          Imprime a resposta em JSON.'],
+    examples: ['zenifra vm stop --project proj_1'],
+    output: 'VM proj_1: stopped',
+  },
+  {
+    command: 'vm restart',
+    usage: 'zenifra vm restart --project <id> [--json]',
+    description: 'Reinicia a maquina virtual.',
+    flags: ['--project <id>  ID da VM.', '--json          Imprime a resposta em JSON.'],
+    examples: ['zenifra vm restart --project proj_1'],
+    output: 'VM proj_1: running',
+  },
+  {
+    command: 'vm delete',
+    usage: 'zenifra vm delete --project <id> --yes [--json]',
+    description: 'Apaga a maquina virtual e o disco dela. A acao nao pode ser desfeita.',
+    flags: ['--project <id>  ID da VM.', '--yes           Confirma a exclusao.', '--json          Imprime a resposta em JSON.'],
+    examples: ['zenifra vm delete --project proj_1 --yes'],
+    output: 'Exclusao da VM solicitada: proj_1',
+    notes: ['Apagar o agente tambem apaga a VM dele.'],
+  },
+  {
+    command: 'vm plans',
+    usage: 'zenifra vm plans [--json]',
+    description: 'Lista os planos de maquina virtual com recursos e precos. Nao exige login.',
+    flags: ['--json  Imprime a resposta em JSON.'],
+    examples: ['zenifra vm plans', 'zenifra vm plans --json'],
+    output: 'Plano       Nome          vCPU  Memoria  Banda    Trafego/mes  Hora     Mes       Ano\n----------  ------------  ----  -------  -------  -----------  -------  --------  ---------\n1vcpu-1gib  VM Essencial  1     1 GiB    50 Mbps  50 GiB       R$ 0,06  R$ 34,90  R$ 383,90\n\nNenhum plano inclui disco: o disco e cobrado a parte, inteiro, por GB (de 20 a 1024 GiB).',
+    jsonOutput: '[{"plan":"1vcpu-1gib","display_name":"VM Essencial","prices":{"hourly":6,"monthly":3490,"yearly":38390},"permissions":{"cpu":1,"memory_gib":1,"bandwidth_mbps":50,"transfer_gib":50,"type_product":"vm"},"disk":{"min_gib":20,"default_gib":20,"max_gib":1024}}]',
+    notes: ['No anual voce paga 11 meses e leva 12.'],
+  },
+  {
     command: 'projects',
-    usage: 'zenifra projects [--json] [--org <id>] [--type <http|postgresql|mariadb|clickhouse|key-value|cache|queue|job>] [--page <n>] [--limit <n>]',
+    usage: 'zenifra projects [--json] [--org <id>] [--type <http|postgresql|mariadb|clickhouse|key-value|cache|queue|job|vm>] [--page <n>] [--limit <n>]',
     description: 'Lista projetos da organizacao ativa ou da API key.',
     flags: ['--json       Imprime a resposta em JSON.', '--org <id>   Usa uma organizacao especifica com sessao de usuario.', '--type <type> Filtra por tipo de projeto.', '--page <n>   Pagina. Padrao: 1.', '--limit <n>  Itens por pagina. Padrao: 15.'],
     examples: ['zenifra projects --type http --page 1 --limit 15', 'zenifra projects --json'],
@@ -1287,8 +1370,9 @@ function removedProjectsCreateMessage() {
 }
 
 function isNamespaceCommand(command) {
-  return ['auth', 'profile', 'project', 'org', 'database', 'git', 'storage'].includes(command);
+  return ['auth', 'profile', 'project', 'org', 'database', 'git', 'storage', 'vm'].includes(command);
 }
+
 
 function parseArgs(argv) {
   const positional = [];
@@ -2033,6 +2117,7 @@ function missingPermissionMessage(payload, credential) {
 }
 
 const PUBLIC_ERROR_CODE_MESSAGES = {
+  VM_CREATION_AGENT_ONLY: 'A VM nasce junto com o agente de IA: no console, crie o agente e marque "Criar VM para utilizacao com Docker".',
   PROJECT_STATE_CONFLICT: 'Esta acao nao esta disponivel no estado atual do projeto.',
   PROJECT_OPERATION_IN_PROGRESS: 'Outra operacao esta em andamento neste projeto. Tente novamente em instantes.',
   ORGANIZATION_BILLING_BLOCKED: 'A organizacao tem pagamentos pendentes. Regularize para aumentar o uso.',
@@ -3870,6 +3955,91 @@ function printPlansCatalogs(payload, type) {
     if (type === 'all') process.stdout.write('\n');
     printManagedDatabaseCatalog(payload.valkey, managedDatabaseProfileFilter(type));
   }
+}
+
+const vmUnit = (value, unit) => (value === undefined || value === null ? '-' : `${value}${unit}`);
+
+async function handleVmPlans(session, flags) {
+  const plans = asArray(unwrapData(await request(session, flags, 'GET', '/project/vm/plans', { tokenRequired: false })));
+  if (flags.json) return printJson(plans);
+  printTable(plans, [
+    { label: 'Plano', value: (item) => item.plan },
+    { label: 'Nome', value: (item) => item.display_name ?? '-' },
+    { label: 'vCPU', value: (item) => vmUnit(item.permissions?.cpu, '') },
+    { label: 'Memoria', value: (item) => vmUnit(item.permissions?.memory_gib, ' GiB') },
+    { label: 'Banda', value: (item) => vmUnit(item.permissions?.bandwidth_mbps, ' Mbps') },
+    { label: 'Trafego/mes', value: (item) => vmUnit(item.permissions?.transfer_gib, ' GiB') },
+    { label: 'Hora', value: (item) => formatBrlFromCents(item.prices?.hourly) },
+    { label: 'Mes', value: (item) => formatBrlFromCents(item.prices?.monthly) },
+    { label: 'Ano', value: (item) => formatBrlFromCents(item.prices?.yearly) },
+  ]);
+  process.stdout.write('\nNenhum plano inclui disco: o disco e cobrado a parte, inteiro, por GB (de 20 a 1024 GiB).\n');
+}
+
+async function requireVmProject(session, flags, commandKey) {
+  const projectId = requireProjectId(flags, commandKey);
+  if (!projectId) return null;
+  const orgId = await resolveOrgId(session, flags);
+  const project = await getProject(session, flags, projectId, orgId);
+  if (project?.type_project !== 'vm') {
+    throw new CliError(`O projeto ${projectId} nao e uma maquina virtual. Use os comandos de "zenifra project".`);
+  }
+  return { orgId, projectId, project };
+}
+
+async function handleVmStatus(session, flags) {
+  const found = await requireVmProject(session, flags, 'vm status');
+  if (!found) return;
+  const { projectId, project } = found;
+  const vm = project.vm ?? {};
+  if (flags.json) {
+    const { id, name, status, plan, type_project, vm: vmView } = project;
+    return printJson({ id, name, status, plan, type_project, vm: vmView });
+  }
+  const transfer = vm.transfer;
+  const bandwidth = vm.bandwidth_mbps === undefined || vm.bandwidth_mbps === null
+    ? undefined
+    : `${vm.bandwidth_mbps} Mbps${transfer?.throttled ? ' (franquia do mes esgotada)' : ''}`;
+  printFieldTable([
+    { field: 'ID', value: project.id ?? projectId },
+    { field: 'Nome', value: project.name },
+    { field: 'Status', value: project.status },
+    { field: 'Plano', value: project.plan },
+    { field: 'Imagem', value: vm.image },
+    { field: 'Usuario', value: vm.default_user },
+    { field: 'Endereco interno', value: vm.internal_hostname || undefined },
+    { field: 'Disco', value: vm.disk_gib ? `${vm.disk_gib} GiB` : undefined },
+    { field: 'Banda', value: bandwidth },
+    { field: transfer?.period ? `Trafego (${transfer.period})` : 'Trafego', value: transfer ? `${formatBytes(transfer.used_bytes)} de ${formatBytes(transfer.quota_bytes)}` : undefined },
+  ]);
+}
+
+const VM_POWER_ROUTES = {
+  start: ['PATCH', 'resume'],
+  stop: ['PATCH', 'stop'],
+  restart: ['POST', 'vm/restart'],
+};
+
+async function handleVmPower(session, flags, action) {
+  const found = await requireVmProject(session, flags, `vm ${action}`);
+  if (!found) return;
+  const { orgId, projectId } = found;
+  const [method, route] = VM_POWER_ROUTES[action];
+  const payload = await request(session, flags, method, `/project/${projectId}/${route}`, { orgId });
+  if (flags.json) return printJson(payload);
+  process.stdout.write(`VM ${projectId}: ${unwrapData(payload)?.status ?? '-'}\n`);
+}
+
+async function handleVmDelete(session, flags) {
+  if (flags.project && flags.project !== true && flags.yes !== true) {
+    throw new CliError('A remocao exige --yes. Nenhuma solicitacao foi enviada.');
+  }
+  const found = await requireVmProject(session, flags, 'vm delete');
+  if (!found) return;
+  const { orgId, projectId } = found;
+  const payload = await request(session, flags, 'DELETE', `/project/${projectId}`, { orgId });
+  if (flags.json) return printJson(payload);
+  process.stdout.write(`Exclusao da VM solicitada: ${projectId}\n`);
 }
 
 async function handlePlans(session, flags) {
@@ -6912,6 +7082,12 @@ async function main() {
     if (command === 'storage' && subcommand === 'keys' && positional[2] === 'revoke') return handleStorageKeyRevoke(session, flags);
     if (command === 'storage' && subcommand === 'keys' && positional.length === 2) return handleStorageKeys(session, flags);
     if (command === 'storage' && subcommand === 'usage') return handleStorageUsage(session, flags);
+    if (command === 'vm' && subcommand === 'plans') return handleVmPlans(session, flags);
+    if (command === 'vm' && subcommand === 'list') return handleProjects(session, { ...flags, type: 'vm' });
+    if (command === 'vm' && subcommand === 'create') throw new CliError(PUBLIC_ERROR_CODE_MESSAGES.VM_CREATION_AGENT_ONLY);
+    if (command === 'vm' && subcommand === 'status') return handleVmStatus(session, flags);
+    if (command === 'vm' && ['start', 'stop', 'restart'].includes(subcommand)) return handleVmPower(session, flags, subcommand);
+    if (command === 'vm' && subcommand === 'delete') return handleVmDelete(session, flags);
     if (command === 'project' && subcommand === 'healthcheck' && positional.length === 2) {
       process.stdout.write(commandHelp(['project', 'healthcheck']));
       return;
