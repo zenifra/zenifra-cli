@@ -7024,15 +7024,15 @@ test('Key Value, Cache and Queue examples create with the catalog version and no
   }
 });
 
-test('vm help covers every subcommand, the vps alias and no internal names', async () => {
+test('vm help covers every subcommand, says the vm comes with the agent and has no internal names', async () => {
   const configDir = await mkdtemp(join(tmpdir(), 'zenifra-cli-'));
   try {
     const general = await runCli(['--help'], { configDir });
-    assert.match(general.stdout, /zenifra vm create/);
-    assert.match(general.stdout, /zenifra vps/);
+    assert.match(general.stdout, /zenifra vm list/);
+    assert.doesNotMatch(general.stdout, /zenifra vm create|zenifra vm images|zenifra vps/);
 
     const outputs = [];
-    for (const sub of ['', 'create', 'list', 'status', 'start', 'stop', 'restart', 'delete', 'plans', 'images']) {
+    for (const sub of ['', 'create', 'list', 'status', 'start', 'stop', 'restart', 'delete', 'plans']) {
       const args = sub ? ['vm', sub, '--help'] : ['vm', '--help'];
       const result = await runCli(args, { configDir });
       assert.equal(result.code, 0, `${args.join(' ')}\n${result.stderr}`);
@@ -7040,67 +7040,63 @@ test('vm help covers every subcommand, the vps alias and no internal names', asy
       assert.match(result.stdout, /Examples:/);
       outputs.push(result.stdout);
     }
-    for (const args of [['vps'], ['help', 'vps']]) {
-      const result = await runCli(args, { configDir });
-      assert.equal(result.code, 0, result.stderr);
-      assert.match(result.stdout, /Zenifra CLI - vm/);
-      outputs.push(result.stdout);
-    }
-    for (const sub of ['create', 'status', 'start', 'stop', 'restart', 'delete']) {
+    for (const sub of ['status', 'start', 'stop', 'restart', 'delete']) {
       const result = await runCli(['vm', sub], { configDir });
       assert.equal(result.code, 1, `vm ${sub}`);
       assert.match(result.stdout, /Usage:/);
       assert.equal(result.stderr, '');
     }
-    assert.match(outputs[1], /Senha do console/);
-    assert.doesNotMatch(outputs[1], /IPv6|Servidor criado/);
-    assert.match(outputs[3], /ID\s+proj_1[\s\S]*Usuario\s+ubuntu/);
+    assert.match(outputs[0], /Criar VM para utilizacao com Docker/);
+    assert.match(outputs[1], /nasce junto com o agente/);
+    assert.match(outputs[3], /Endereco interno\s+meu-agente-docker\.org_1\.zenifra\.local/);
     assert.match((await runCli(['projects', '--help'], { configDir })).stdout, /--type <[^>]*\|vm>/);
     const readme = await readFile(new URL('../README.md', import.meta.url), 'utf8');
-    const vmReadme = readme.split('\n').filter((line) => /zenifra (vm|vps)/.test(line)).join('\n');
-    for (const text of [...outputs, vmReadme]) assert.doesNotMatch(text, /kubevirt|longhorn|\bpod\b|cluster|namespace|multus|cloud-init|harbor|pfsense|fde7:/i);
+    const vmReadme = readme.slice(readme.indexOf('## Maquinas virtuais'), readme.indexOf('## Metricas de bancos'));
+    assert.match(vmReadme, /zenifra vm list/);
+    for (const text of [...outputs, vmReadme]) {
+      assert.doesNotMatch(text, /kubevirt|longhorn|\bpod\b|cluster|namespace|multus|calico|cloud-init|harbor|pfsense|fde7:/i);
+      assert.doesNotMatch(text, /ipv6|ip publico|--ssh-key|720 horas/i);
+    }
   } finally {
     await rm(configDir, { recursive: true, force: true });
   }
 });
 
-test('vm plans truncate the hourly price to 4 decimals, never round it up', async () => {
-  const hourly = [4.84722222, 6.23611111, 10.40277777, 16.65277777];
-  const plans = hourly.map((value, index) => ({ plan: `p${index}`, prices: { hourly: value, monthly: 3490, yearly: null }, features: [], permissions: { cpu: 1, memory_gib: 1, disk_gib: 20, bandwidth_mbps: 50, transfer_gib: 50 } }));
-  await withCliServer(async (req, res) => jsonResponse(res, 200, { status: 'success', data: plans }), async ({ apiBase, configDir }) => {
-    const result = await runCli(['vm', 'plans'], { apiBase, configDir, envApiKey: null });
-    assert.equal(result.code, 0, result.stderr);
-    for (const price of ['0,0484', '0,0623', '0,1040', '0,1665']) assert.match(result.stdout, new RegExp(`R\\$\\s?${price}`));
-    assert.doesNotMatch(result.stdout, /0,0485/);
+test('vm create does not create: it says the vm comes with the agent, without calling the API', async () => {
+  let requests = 0;
+  await withCliServer(async (req, res) => {
+    requests += 1;
+    jsonResponse(res, 404, { status: 'failed', message: 'not found' });
+  }, async ({ apiBase, configDir }) => {
+    for (const args of [['vm', 'create'], ['vm', 'create', '--org', 'org_1', '--name', 'web', '--plan', '1vcpu-1gib']]) {
+      const result = await runCli(args, { apiBase, configDir });
+      assert.equal(result.code, 1, args.join(' '));
+      assert.match(result.stderr, /A VM nasce junto com o agente de IA: no console, crie o agente e marque "Criar VM para utilizacao com Docker"\./);
+    }
+    assert.equal(requests, 0);
   });
 });
 
-test('vm plans and images print the public catalogs without a token', async () => {
+test('vm plans print exact prices, the yearly price and the disk apart, without a token', async () => {
   const plans = [{
     plan: '1vcpu-1gib',
-    prices: { hourly: 4.847222, monthly: 3490, yearly: null },
+    display_name: 'VM Essencial',
+    prices: { hourly: 6, monthly: 3490, yearly: 38390 },
     features: [],
-    permissions: { cpu: 1, memory_gib: 1, disk_gib: 30, bandwidth_mbps: 50, transfer_gib: 50, type_product: 'vm' },
+    permissions: { cpu: 1, memory_gib: 1, bandwidth_mbps: 50, transfer_gib: 50, type_product: 'vm' },
+    disk: { min_gib: 20, default_gib: 20, max_gib: 1024 },
   }];
-  const images = [{ id: 'ubuntu-24.04', name: 'Ubuntu', version: '24.04 LTS', default_user: 'ubuntu', default: true }];
   await withCliServer(async (req, res) => {
     assert.equal(req.headers.authorization, undefined);
     assert.equal(req.headers['x-api-key'], undefined);
     if (req.method === 'GET' && req.url === '/v1/project/vm/plans') return jsonResponse(res, 200, { status: 'success', message: 'ok', data: plans });
-    if (req.method === 'GET' && req.url === '/v1/project/vm/images') return jsonResponse(res, 200, { status: 'success', message: 'ok', data: images });
     jsonResponse(res, 404, { status: 'failed', message: 'not found' });
   }, async ({ apiBase, configDir }) => {
-    const plansResult = await runCli(['vm', 'plans'], { apiBase, configDir, envApiKey: null });
-    assert.equal(plansResult.code, 0, plansResult.stderr);
-    assert.match(plansResult.stdout, /1vcpu-1gib\s+1\s+1 GB\s+30 GB\s+50 Mbps\s+50 GB/);
-    assert.match(plansResult.stdout, /R\$\s?34,90/);
-
-    const imagesResult = await runCli(['vm', 'images'], { apiBase, configDir, envApiKey: null });
-    assert.equal(imagesResult.code, 0, imagesResult.stderr);
-    assert.match(imagesResult.stdout, /ubuntu-24\.04\s+Ubuntu\s+24\.04 LTS\s+ubuntu\s+sim/);
-
+    const result = await runCli(['vm', 'plans'], { apiBase, configDir, envApiKey: null });
+    assert.equal(result.code, 0, result.stderr);
+    assert.match(result.stdout, /1vcpu-1gib\s+VM Essencial\s+1\s+1 GiB\s+50 Mbps\s+50 GiB\s+R\$\s?0,06\s+R\$\s?34,90\s+R\$\s?383,90/);
+    assert.match(result.stdout, /Nenhum plano inclui disco/);
     assert.deepEqual(JSON.parse((await runCli(['vm', 'plans', '--json'], { apiBase, configDir, envApiKey: null })).stdout), plans);
-    assert.deepEqual(JSON.parse((await runCli(['vm', 'images', '--json'], { apiBase, configDir, envApiKey: null })).stdout), images);
   });
 });
 
@@ -7126,120 +7122,16 @@ test('vm list asks only for vm projects', async () => {
   });
 });
 
-test('vm create sends every ssh key, an idempotency key and shows the console password once', async () => {
-  const calls = [];
-  await withCliServer(async (req, res) => {
-    const body = await readBody(req);
-    calls.push({ method: req.method, url: req.url, headers: req.headers, body: body.length ? JSON.parse(body.toString()) : undefined });
-    if (req.method === 'GET' && req.url === '/v1/project/vm/images') {
-      return jsonResponse(res, 200, { status: 'success', data: [{ id: 'debian-13' }, { id: 'ubuntu-24.04', default: true }] });
-    }
-    if (req.method === 'POST' && req.url === '/v1/project') {
-      return jsonResponse(res, 201, { status: 'success', message: 'project created', data: { project_id: 'p1', status: 'creating', type: 'virtual_machine', vm: { console_password: 'Senha-Unica-123' } } });
-    }
-    jsonResponse(res, 404, { status: 'failed', message: 'not found' });
-  }, async ({ apiBase, configDir }) => {
-    const a = join(configDir, 'a.pub');
-    const b = join(configDir, 'b.pub');
-    await writeFile(a, 'ssh-ed25519 AAAAC3Nza... a@pc\n', 'utf8');
-    await writeFile(b, '# comentario\n\nssh-rsa AAAAB3Nza... b@pc\n', 'utf8');
-    const base = ['vm', 'create', '--org', 'org_1', '--name', 'web', '--plan', '1vcpu-1gib', '--ssh-key', a, `--ssh-key=${b}`];
-    const result = await runCli(base, { apiBase, configDir });
-    assert.equal(result.code, 0, result.stderr);
-    const post = calls.find((call) => call.method === 'POST');
-    assert.deepEqual(post.body, {
-      name: 'web', plan: '1vcpu-1gib', payment_mode: 'hourly',
-      config: { type_project: 'vm', vm: { image: 'ubuntu-24.04', ssh_public_keys: ['ssh-ed25519 AAAAC3Nza... a@pc', 'ssh-rsa AAAAB3Nza... b@pc'] } },
-    });
-    assert.match(post.headers['idempotency-key'], /^[0-9a-f-]{36}$/);
-    assert.match(result.stdout, /Senha do console\s+Senha-Unica-123/);
-    assert.match(result.stdout, /nao sera exibida de novo/);
-    assert.equal(result.stdout.split('Senha-Unica-123').length - 1, 1);
-
-    calls.length = 0;
-    const withImage = await runCli([...base, '--image', 'debian-13', '--idempotency-key', 'repetir-criacao-0001'], { apiBase, configDir });
-    assert.equal(withImage.code, 0, withImage.stderr);
-    assert.equal(calls.some((call) => call.url === '/v1/project/vm/images'), false);
-    const second = calls.find((call) => call.method === 'POST');
-    assert.equal(second.body.config.vm.image, 'debian-13');
-    assert.equal(second.headers['idempotency-key'], 'repetir-criacao-0001');
-  });
-});
-
-test('vm create replayed by the idempotency key has no console password and says so', async () => {
-  await withCliServer(async (req, res) => {
-    if (req.method === 'POST' && req.url === '/v1/project') return jsonResponse(res, 200, { status: 'success', data: { project_id: 'p1', status: 'creating' } });
-    jsonResponse(res, 404, { status: 'failed', message: 'not found' });
-  }, async ({ apiBase, configDir }) => {
-    const a = join(configDir, 'a.pub');
-    await writeFile(a, 'ssh-ed25519 AAAAC3Nza... a@pc\n', 'utf8');
-    const result = await runCli(['vm', 'create', '--org', 'org_1', '--name', 'web', '--plan', '1vcpu-1gib', '--image', 'ubuntu-24.04', '--ssh-key', a, '--idempotency-key', 'repetir-criacao-0001'], { apiBase, configDir });
-    assert.equal(result.code, 0, result.stderr);
-    assert.doesNotMatch(result.stdout, /Senha do console|Guarde a senha/);
-    assert.match(result.stdout, /Esta resposta nao traz a senha do console \(criacao repetida\)\. Redefina a senha pelo console\./);
-    assert.match(result.stdout, /zenifra vm status --project p1/);
-  });
-});
-
-test('vm create refuses private keys and missing keys before calling the API', async () => {
-  let requests = 0;
-  await withCliServer(async (req, res) => {
-    requests += 1;
-    jsonResponse(res, 404, { status: 'failed', message: 'not found' });
-  }, async ({ apiBase, configDir }) => {
-    const priv = join(configDir, 'id_ed25519');
-    const empty = join(configDir, 'empty.pub');
-    await writeFile(priv, '-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----\n', 'utf8');
-    await writeFile(empty, '\n# so comentario\n', 'utf8');
-    const common = ['vm', 'create', '--org', 'org_1', '--name', 'web', '--plan', '1vcpu-1gib'];
-    const privateResult = await runCli([...common, '--ssh-key', priv], { apiBase, configDir });
-    assert.equal(privateResult.code, 1);
-    assert.match(privateResult.stderr, /chave privada/);
-    const missing = await runCli(common, { apiBase, configDir });
-    assert.equal(missing.code, 1);
-    assert.match(missing.stdout, /Usage:/);
-    const emptyResult = await runCli([...common, '--ssh-key', empty], { apiBase, configDir });
-    assert.equal(emptyResult.code, 1);
-    assert.match(emptyResult.stderr, /nenhuma chave/);
-    assert.equal(requests, 0);
-  });
-});
-
-test('vm create explains the vm error codes', async () => {
-  const cases = [
-    [403, 'VM_ORGANIZATION_NOT_VERIFIED', /verificacao do cadastro \(documento e, para CNPJ, o termo gov\.br\)/],
-    [409, 'VM_LIMIT_REACHED', /limite de maquinas virtuais/],
-    [422, 'VM_IMAGE_NOT_AVAILABLE', /zenifra vm images/],
-    [422, 'VM_SSH_KEY_INVALID', /ssh-ed25519/],
-    [409, 'VM_CAPACITY_UNAVAILABLE', /capacidade/],
-    [503, 'VM_NETWORK_NOT_CONFIGURED', /ainda nao estao disponiveis/],
-  ];
-  let current;
-  await withCliServer(async (req, res) => {
-    await readBody(req);
-    jsonResponse(res, current[0], { status: 'failed', code: current[1], message: 'x' });
-  }, async ({ apiBase, configDir }) => {
-    const key = join(configDir, 'k.pub');
-    await writeFile(key, 'ssh-ed25519 AAAAC3Nza... a@pc\n', 'utf8');
-    for (const entry of cases) {
-      current = entry;
-      const result = await runCli(['vm', 'create', '--org', 'org_1', '--name', 'web', '--plan', '1vcpu-1gib', '--image', 'ubuntu-24.04', '--ssh-key', key], { apiBase, configDir });
-      assert.equal(result.code, 1, entry[1]);
-      assert.match(result.stderr, entry[2], entry[1]);
-    }
-  });
-});
-
 const vmProject = (extra = {}) => ({
   id: 'p1', name: 'web', status: 'running', plan: '1vcpu-1gib', type_project: 'vm', console_password: 'nao-deve-sair',
   vm: {
-    image: 'ubuntu-24.04', default_user: 'ubuntu', ipv6: '2001:db8:40::a', ssh_command: 'ssh ubuntu@2001:db8:40::a', bandwidth_mbps: 50,
+    image: 'ubuntu-24.04', default_user: 'dev', internal_hostname: 'web.org_1.zenifra.local', disk_gib: 20, bandwidth_mbps: 50,
     transfer: { period: '2026-11', used_bytes: 1610612736, quota_bytes: 53687091200, throttled: false },
   },
   ...extra,
 });
 
-test('vm status shows the IPv6, the ssh command and the transfer use', async () => {
+test('vm status shows the internal address, the disk and the transfer use', async () => {
   let project = vmProject();
   await withCliServer(async (req, res) => {
     if (req.method === 'GET' && req.url === '/v1/project/p1') return jsonResponse(res, 200, { status: 'success', data: project });
@@ -7248,19 +7140,20 @@ test('vm status shows the IPv6, the ssh command and the transfer use', async () 
     const run = (...extra) => runCli(['vm', 'status', '--org', 'org_1', '--project', 'p1', ...extra], { apiBase, configDir });
     const ok = await run();
     assert.equal(ok.code, 0, ok.stderr);
-    assert.match(ok.stdout, /IPv6\s+2001:db8:40::a/);
-    assert.match(ok.stdout, /SSH\s+ssh ubuntu@2001:db8:40::a/);
+    assert.match(ok.stdout, /Usuario\s+dev/);
+    assert.match(ok.stdout, /Endereco interno\s+web\.org_1\.zenifra\.local/);
+    assert.match(ok.stdout, /Disco\s+20 GiB/);
     assert.match(ok.stdout, /Banda\s+50 Mbps/);
     assert.match(ok.stdout, /Trafego \(2026-11\)\s+1\.5 GB de 50 GB/);
+    assert.doesNotMatch(ok.stdout, /IPv6|SSH/);
 
     project = vmProject({ vm: { ...vmProject().vm, bandwidth_mbps: 10, transfer: { ...vmProject().vm.transfer, throttled: true } } });
     assert.match((await run()).stdout, /10 Mbps \(franquia do mes esgotada\)/);
 
-    project = vmProject({ status: 'creating', vm: { image: 'ubuntu-24.04', default_user: 'ubuntu', ipv6: null, ssh_command: null, bandwidth_mbps: 50, transfer: null } });
+    project = vmProject({ status: 'creating', vm: { image: 'ubuntu-24.04', default_user: 'dev', internal_hostname: null, disk_gib: 20, bandwidth_mbps: 50, transfer: null } });
     const creating = await run();
     assert.equal(creating.code, 0, creating.stderr);
-    assert.match(creating.stdout, /IPv6\s+-/);
-    assert.match(creating.stdout, /SSH\s+-/);
+    assert.match(creating.stdout, /Endereco interno\s+-/);
     assert.doesNotMatch(creating.stdout, /undefined|NaN/);
 
     project = vmProject();

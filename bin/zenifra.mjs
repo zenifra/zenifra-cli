@@ -95,7 +95,6 @@ const KNOWN_FLAG_NAMES = new Set([
   'run',
   'runId',
   'showValues',
-  'sshKey',
   'status',
   'tagPattern',
   'timeout',
@@ -260,7 +259,6 @@ Usage:
   zenifra storage keys create --name <name> [--buckets <a,b|*>] [--access <read|read_write|full>] [--allowed-ips <ip,cidr>] [--json]
   zenifra storage keys revoke --access-key <id> --yes [--json]
   zenifra storage usage [--month <YYYY-MM>] [--json]
-  zenifra vm create --name <name> --plan <plan> --ssh-key <file.pub> [--ssh-key <file.pub>] [--image <image>] [--idempotency-key <key>] [--json]
   zenifra vm list [--page <n>] [--limit <n>] [--json]
   zenifra vm status --project <id> [--json]
   zenifra vm start --project <id> [--json]
@@ -268,7 +266,6 @@ Usage:
   zenifra vm restart --project <id> [--json]
   zenifra vm delete --project <id> --yes [--json]
   zenifra vm plans [--json]
-  zenifra vm images [--json]
   zenifra project info --project <id> [--json]
   zenifra project stop --project <id> [--json]
   zenifra project resume --project <id> [--json]
@@ -316,7 +313,6 @@ Environment:
 
 Aliases:
   zenifra armazem ...  Same as "zenifra storage ...".
-  zenifra vps ...      Same as "zenifra vm ...".
 
 Run "zenifra help <command>" or "zenifra <command> --help" for command-specific usage, examples, and output.
 `;
@@ -758,20 +754,18 @@ const HELP_SPECS = [
   },
   {
     command: 'vm',
-    usage: 'zenifra vm\n  zenifra vm create --name <name> --plan <plan> --ssh-key <file.pub> [--ssh-key <file.pub>] [--image <image>] [--idempotency-key <key>] [--json]\n  zenifra vm list [--page <n>] [--limit <n>] [--json]\n  zenifra vm status|start|stop|restart --project <id> [--json]\n  zenifra vm delete --project <id> --yes [--json]\n  zenifra vm plans [--json]\n  zenifra vm images [--json]',
-    description: 'Gerencia maquinas virtuais (VPS) da organizacao: criacao, ciclo de vida, planos e imagens.',
-    examples: ['zenifra vm plans', 'zenifra vm create --name web --plan 1vcpu-1gib --ssh-key ~/.ssh/id_ed25519.pub', 'zenifra vm list', 'zenifra vps status --project proj_1'],
+    usage: 'zenifra vm\n  zenifra vm list [--page <n>] [--limit <n>] [--json]\n  zenifra vm status|start|stop|restart --project <id> [--json]\n  zenifra vm delete --project <id> --yes [--json]\n  zenifra vm plans [--json]',
+    description: 'Gerencia as maquinas virtuais da organizacao. A VM nasce junto com o agente de IA: no console, ao criar o agente, marque "Criar VM para utilizacao com Docker".',
+    examples: ['zenifra vm plans', 'zenifra vm list', 'zenifra vm status --project proj_1'],
     output: 'Zenifra CLI - vm',
-    notes: ['O alias "zenifra vps" aceita os mesmos subcomandos.', 'Console serial e reinstalacao ficam no console.'],
+    notes: ['A VM tem acesso so interno: o agente e os apps da organizacao chegam nela pelas Conexoes, pelo endereco interno.', 'Apagar, parar ou retomar o agente faz o mesmo com a VM dele.', 'Console no navegador, tela da maquina e reinstalacao ficam no console.'],
   },
   {
     command: 'vm create',
-    usage: 'zenifra vm create --name <name> --plan <plan> --ssh-key <file.pub> [--ssh-key <file.pub>] [--image <image>] [--idempotency-key <key>] [--json]',
-    description: 'Cria uma maquina virtual com acesso por chave SSH.',
-    flags: ['--name <name>              Nome da VPS.', '--plan <plan>              Plano. Veja "zenifra vm plans".', '--ssh-key <file.pub>       Arquivo da chave publica SSH. Repita a flag para mais de uma chave.', '--image <image>            Imagem. Veja "zenifra vm images". Padrao: a imagem padrao do catalogo.', '--idempotency-key <key>    Chave para repetir a criacao sem duplicar a VPS.', '--json                     Imprime a resposta em JSON.'],
-    examples: ['zenifra vm create --name web --plan 1vcpu-1gib --ssh-key ~/.ssh/id_ed25519.pub', 'zenifra vm create --name api --plan 1vcpu-1gib --image ubuntu-24.04 --ssh-key ~/.ssh/id_ed25519.pub --ssh-key ./equipe.pub'],
-    output: 'Campo             Valor\n----------------  -----------------\nProjeto           proj_1\nStatus            creating\nImagem            ubuntu-24.04\nSenha do console  Zx9-exemplo-Senha\n\nGuarde a senha do console agora: ela nao sera exibida de novo.\nAcompanhe com: zenifra vm status --project proj_1',
-    notes: ['A senha do console aparece uma unica vez. Em uma criacao repetida com a mesma --idempotency-key, a resposta nao traz a senha: redefina-a pelo console.'],
+    usage: 'zenifra vm create',
+    description: 'Nao cria VM pelo CLI: a VM nasce junto com o agente de IA. No console, ao criar o agente, marque "Criar VM para utilizacao com Docker".',
+    examples: ['zenifra vm list'],
+    output: 'A VM nasce junto com o agente de IA: no console, crie o agente e marque "Criar VM para utilizacao com Docker".',
   },
   {
     command: 'vm list',
@@ -779,22 +773,23 @@ const HELP_SPECS = [
     description: 'Lista as maquinas virtuais da organizacao.',
     flags: ['--page <n>   Pagina. Padrao: 1.', '--limit <n>  Itens por pagina. Padrao: 15.', '--json       Imprime a resposta em JSON.'],
     examples: ['zenifra vm list', 'zenifra vm list --page 2 --limit 5'],
-    output: 'ID      Nome  Status   Plano       Tipo\n------  ----  -------  ----------  ----\nproj_1  web   running  1vcpu-1gib  vm',
-    jsonOutput: '{"projects":[{"id":"proj_1","name":"web","status":"running","plan":"1vcpu-1gib","type_project":"vm"}],"pagination":{"page":1,"pages":1,"total":1}}',
+    output: 'ID      Nome               Status   Plano       Tipo\n------  -----------------  -------  ----------  ----\nproj_1  meu-agente-docker  running  1vcpu-2gib  vm',
+    jsonOutput: '{"projects":[{"id":"proj_1","name":"meu-agente-docker","status":"running","plan":"1vcpu-2gib","type_project":"vm"}],"pagination":{"page":1,"pages":1,"total":1}}',
   },
   {
     command: 'vm status',
     usage: 'zenifra vm status --project <id> [--json]',
-    description: 'Mostra o estado e os dados de acesso da maquina virtual.',
-    flags: ['--project <id>  ID da VPS.', '--json          Imprime a resposta em JSON.'],
+    description: 'Mostra o estado, o endereco interno, o disco e o trafego da maquina virtual.',
+    flags: ['--project <id>  ID da VM.', '--json          Imprime a resposta em JSON.'],
     examples: ['zenifra vm status --project proj_1'],
-    output: 'Campo              Valor\n-----------------  -------------------------\nID                 proj_1\nNome               web\nStatus             running\nPlano              1vcpu-1gib\nImagem             ubuntu-24.04\nUsuario            ubuntu\nIPv6               2001:db8:40::a\nSSH                ssh ubuntu@2001:db8:40::a\nBanda              50 Mbps\nTrafego (2026-11)  1.5 GB de 50 GB',
+    output: 'Campo              Valor\n-----------------  ----------------------------------------\nID                 proj_1\nNome               meu-agente-docker\nStatus             running\nPlano              1vcpu-2gib\nImagem             ubuntu-24.04\nUsuario            dev\nEndereco interno   meu-agente-docker.org_1.zenifra.local\nDisco              20 GiB\nBanda              100 Mbps\nTrafego (2026-12)  1.5 GB de 200 GB',
+    notes: ['O endereco interno aparece como "-" ate a primeira Conexao com a VM.'],
   },
   {
     command: 'vm start',
     usage: 'zenifra vm start --project <id> [--json]',
     description: 'Liga a maquina virtual.',
-    flags: ['--project <id>  ID da VPS.', '--json          Imprime a resposta em JSON.'],
+    flags: ['--project <id>  ID da VM.', '--json          Imprime a resposta em JSON.'],
     examples: ['zenifra vm start --project proj_1'],
     output: 'VM proj_1: running',
   },
@@ -802,7 +797,7 @@ const HELP_SPECS = [
     command: 'vm stop',
     usage: 'zenifra vm stop --project <id> [--json]',
     description: 'Desliga a maquina virtual.',
-    flags: ['--project <id>  ID da VPS.', '--json          Imprime a resposta em JSON.'],
+    flags: ['--project <id>  ID da VM.', '--json          Imprime a resposta em JSON.'],
     examples: ['zenifra vm stop --project proj_1'],
     output: 'VM proj_1: stopped',
   },
@@ -810,17 +805,18 @@ const HELP_SPECS = [
     command: 'vm restart',
     usage: 'zenifra vm restart --project <id> [--json]',
     description: 'Reinicia a maquina virtual.',
-    flags: ['--project <id>  ID da VPS.', '--json          Imprime a resposta em JSON.'],
+    flags: ['--project <id>  ID da VM.', '--json          Imprime a resposta em JSON.'],
     examples: ['zenifra vm restart --project proj_1'],
     output: 'VM proj_1: running',
   },
   {
     command: 'vm delete',
     usage: 'zenifra vm delete --project <id> --yes [--json]',
-    description: 'Apaga a maquina virtual e o disco dele. A acao nao pode ser desfeita.',
-    flags: ['--project <id>  ID da VPS.', '--yes           Confirma a exclusao.', '--json          Imprime a resposta em JSON.'],
+    description: 'Apaga a maquina virtual e o disco dela. A acao nao pode ser desfeita.',
+    flags: ['--project <id>  ID da VM.', '--yes           Confirma a exclusao.', '--json          Imprime a resposta em JSON.'],
     examples: ['zenifra vm delete --project proj_1 --yes'],
     output: 'Exclusao da VM solicitada: proj_1',
+    notes: ['Apagar o agente tambem apaga a VM dele.'],
   },
   {
     command: 'vm plans',
@@ -828,17 +824,9 @@ const HELP_SPECS = [
     description: 'Lista os planos de maquina virtual com recursos e precos. Nao exige login.',
     flags: ['--json  Imprime a resposta em JSON.'],
     examples: ['zenifra vm plans', 'zenifra vm plans --json'],
-    output: 'Plano       vCPU  Memoria  Disco  Banda    Trafego/mes  Hora       Mes\n----------  ----  -------  -----  -------  -----------  ---------  ---------\n1vcpu-1gib  1     1 GB     30 GB  50 Mbps  50 GB        R$ 0,0484  R$ 34,90',
-    jsonOutput: '[{"plan":"1vcpu-1gib","prices":{"hourly":4.84722222,"monthly":3490,"yearly":null},"features":[],"permissions":{"cpu":1,"memory_gib":1,"disk_gib":30,"bandwidth_mbps":50,"transfer_gib":50,"type_product":"vm"}}]',
-  },
-  {
-    command: 'vm images',
-    usage: 'zenifra vm images [--json]',
-    description: 'Lista as imagens de sistema disponiveis. Nao exige login.',
-    flags: ['--json  Imprime a resposta em JSON.'],
-    examples: ['zenifra vm images', 'zenifra vm images --json'],
-    output: 'ID            Nome    Versao     Usuario  Padrao\n------------  ------  ---------  -------  ------\nubuntu-24.04  Ubuntu  24.04 LTS  ubuntu   sim',
-    jsonOutput: '[{"id":"ubuntu-24.04","name":"Ubuntu","version":"24.04 LTS","default_user":"ubuntu","default":true}]',
+    output: 'Plano       Nome          vCPU  Memoria  Banda    Trafego/mes  Hora     Mes       Ano\n----------  ------------  ----  -------  -------  -----------  -------  --------  ---------\n1vcpu-1gib  VM Essencial  1     1 GiB    50 Mbps  50 GiB       R$ 0,06  R$ 34,90  R$ 383,90\n\nNenhum plano inclui disco: o disco e cobrado a parte, inteiro, por GB (de 20 a 1024 GiB).',
+    jsonOutput: '[{"plan":"1vcpu-1gib","display_name":"VM Essencial","prices":{"hourly":6,"monthly":3490,"yearly":38390},"permissions":{"cpu":1,"memory_gib":1,"bandwidth_mbps":50,"transfer_gib":50,"type_product":"vm"},"disk":{"min_gib":20,"default_gib":20,"max_gib":1024}}]',
+    notes: ['No anual voce paga 11 meses e leva 12.'],
   },
   {
     command: 'projects',
@@ -1342,7 +1330,7 @@ function formatHelp(spec) {
   return `${sections.join('\n')}\n`;
 }
 
-const COMMAND_ALIASES = { armazem: 'storage', valkey: 'database', vps: 'vm' };
+const COMMAND_ALIASES = { armazem: 'storage', valkey: 'database' };
 
 function resolveCommandAliases(positionals) {
   const index = positionals[0] === 'help' ? 1 : 0;
@@ -1385,11 +1373,6 @@ function isNamespaceCommand(command) {
   return ['auth', 'profile', 'project', 'org', 'database', 'git', 'storage', 'vm'].includes(command);
 }
 
-// --ssh-key pode repetir: acumula em lista; as demais flags guardam o ultimo valor.
-function setParsedFlag(flags, key, value) {
-  if (key === 'sshKey') flags[key] = [...(Array.isArray(flags[key]) ? flags[key] : []), value];
-  else flags[key] = value;
-}
 
 function parseArgs(argv) {
   const positional = [];
@@ -1408,7 +1391,7 @@ function parseArgs(argv) {
     const key = rawKey.replace(/-([a-z])/g, (_, value) => value.toUpperCase());
 
     if (inlineValue !== undefined) {
-      setParsedFlag(flags, key, inlineValue);
+      flags[key] = inlineValue;
       continue;
     }
 
@@ -1418,7 +1401,7 @@ function parseArgs(argv) {
       continue;
     }
 
-    setParsedFlag(flags, key, next);
+    flags[key] = next;
     index += 1;
   }
 
@@ -2134,12 +2117,7 @@ function missingPermissionMessage(payload, credential) {
 }
 
 const PUBLIC_ERROR_CODE_MESSAGES = {
-  VM_ORGANIZATION_NOT_VERIFIED: 'Para criar maquinas virtuais, a organizacao precisa concluir a verificacao do cadastro (documento e, para CNPJ, o termo gov.br). Complete o cadastro no console.',
-  VM_LIMIT_REACHED: 'A organizacao atingiu o limite de maquinas virtuais. Para pedir mais, envie para support@zenifra.com a organizacao, seu e-mail e o motivo.',
-  VM_IMAGE_NOT_AVAILABLE: 'Imagem indisponivel. Veja as opcoes com "zenifra vm images".',
-  VM_SSH_KEY_INVALID: 'Chave SSH invalida. Use uma chave publica ssh-ed25519, ssh-rsa (2048 bits ou mais) ou ecdsa-sha2-nistp256/384/521.',
-  VM_CAPACITY_UNAVAILABLE: 'Nao ha capacidade para este plano agora. Tente outro plano ou tente mais tarde.',
-  VM_NETWORK_NOT_CONFIGURED: 'As maquinas virtuais ainda nao estao disponiveis. Tente mais tarde.',
+  VM_CREATION_AGENT_ONLY: 'A VM nasce junto com o agente de IA: no console, crie o agente e marque "Criar VM para utilizacao com Docker".',
   PROJECT_STATE_CONFLICT: 'Esta acao nao esta disponivel no estado atual do projeto.',
   PROJECT_OPERATION_IN_PROGRESS: 'Outra operacao esta em andamento neste projeto. Tente novamente em instantes.',
   ORGANIZATION_BILLING_BLOCKED: 'A organizacao tem pagamentos pendentes. Regularize para aumentar o uso.',
@@ -3979,14 +3957,6 @@ function printPlansCatalogs(payload, type) {
   }
 }
 
-// A taxa por hora (centavos fracionados) nunca arredonda para cima: trunca em 4 casas de real e mostra as 4.
-const hourlyBrl = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL', minimumFractionDigits: 4, maximumFractionDigits: 4 });
-const formatVmHourly = (value) => {
-  const number = Number(value);
-  if (value === undefined || value === null || value === '' || !Number.isFinite(number)) return '-';
-  return hourlyBrl.format(Math.trunc(Number((number * 100).toFixed(6))) / 10000);
-};
-
 const vmUnit = (value, unit) => (value === undefined || value === null ? '-' : `${value}${unit}`);
 
 async function handleVmPlans(session, flags) {
@@ -3994,84 +3964,16 @@ async function handleVmPlans(session, flags) {
   if (flags.json) return printJson(plans);
   printTable(plans, [
     { label: 'Plano', value: (item) => item.plan },
+    { label: 'Nome', value: (item) => item.display_name ?? '-' },
     { label: 'vCPU', value: (item) => vmUnit(item.permissions?.cpu, '') },
-    { label: 'Memoria', value: (item) => vmUnit(item.permissions?.memory_gib, ' GB') },
-    { label: 'Disco', value: (item) => vmUnit(item.permissions?.disk_gib, ' GB') },
+    { label: 'Memoria', value: (item) => vmUnit(item.permissions?.memory_gib, ' GiB') },
     { label: 'Banda', value: (item) => vmUnit(item.permissions?.bandwidth_mbps, ' Mbps') },
-    { label: 'Trafego/mes', value: (item) => vmUnit(item.permissions?.transfer_gib, ' GB') },
-    // hourly vem em centavos fracionados (4,847 = R$ 0,0484, truncado): 2 casas escondem o preco real.
-    { label: 'Hora', value: (item) => formatVmHourly(item.prices?.hourly) },
+    { label: 'Trafego/mes', value: (item) => vmUnit(item.permissions?.transfer_gib, ' GiB') },
+    { label: 'Hora', value: (item) => formatBrlFromCents(item.prices?.hourly) },
     { label: 'Mes', value: (item) => formatBrlFromCents(item.prices?.monthly) },
+    { label: 'Ano', value: (item) => formatBrlFromCents(item.prices?.yearly) },
   ]);
-}
-
-async function handleVmImages(session, flags) {
-  const images = asArray(unwrapData(await request(session, flags, 'GET', '/project/vm/images', { tokenRequired: false })));
-  if (flags.json) return printJson(images);
-  printTable(images, [
-    { label: 'ID', value: (item) => item.id },
-    { label: 'Nome', value: (item) => item.name },
-    { label: 'Versao', value: (item) => item.version },
-    { label: 'Usuario', value: (item) => item.default_user },
-    { label: 'Padrao', value: (item) => (item.default ? 'sim' : '') },
-  ]);
-}
-
-async function readSshPublicKeys(paths) {
-  const keys = [];
-  for (const path of paths) {
-    let content;
-    try {
-      content = await readFile(path, 'utf8');
-    } catch {
-      throw new CliError(`Nao foi possivel ler o arquivo ${path}.`);
-    }
-    if (content.includes('PRIVATE KEY')) throw new CliError(`O arquivo ${path} e uma chave privada. Use o arquivo .pub.`);
-    const found = content.split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith('#'));
-    if (found.length === 0) throw new CliError(`O arquivo ${path} nao tem nenhuma chave publica.`);
-    keys.push(...found);
-  }
-  return keys;
-}
-
-async function handleVmCreate(session, flags) {
-  const sshPaths = Array.isArray(flags.sshKey) ? flags.sshKey : [];
-  if (['name', 'plan'].some((name) => typeof flags[name] !== 'string' || !flags[name]) || sshPaths.length === 0) {
-    printCommandHelpAndFail('vm create');
-    return;
-  }
-  const idempotencyKey = flags.idempotencyKey === undefined ? randomUUID() : validateIdempotencyKey(flags.idempotencyKey);
-  const sshPublicKeys = await readSshPublicKeys(sshPaths);
-  const orgId = await resolveOrgId(session, flags);
-  let image = typeof flags.image === 'string' ? flags.image : undefined;
-  if (!image) {
-    const images = asArray(unwrapData(await request(session, flags, 'GET', '/project/vm/images', { tokenRequired: false })));
-    image = images.find((item) => item.default)?.id;
-    if (!image) throw new CliError('Nenhuma imagem padrao disponivel. Escolha uma com --image (veja "zenifra vm images").');
-  }
-  const payload = await request(session, flags, 'POST', '/project', {
-    orgId,
-    headers: { 'Idempotency-Key': idempotencyKey },
-    body: {
-      name: flags.name,
-      plan: flags.plan,
-      payment_mode: 'hourly',
-      config: { type_project: 'vm', vm: { image, ssh_public_keys: sshPublicKeys } },
-    },
-  });
-  if (flags.json) return printJson(payload);
-  const data = unwrapData(payload);
-  const consolePassword = data.vm?.console_password;
-  printFieldTable([
-    { field: 'Projeto', value: data.project_id },
-    { field: 'Status', value: data.status },
-    { field: 'Imagem', value: image },
-    ...(consolePassword ? [{ field: 'Senha do console', value: consolePassword }] : []),
-  ]);
-  const passwordNote = consolePassword
-    ? 'Guarde a senha do console agora: ela nao sera exibida de novo.'
-    : 'Esta resposta nao traz a senha do console (criacao repetida). Redefina a senha pelo console.';
-  process.stdout.write(`\n${passwordNote}\nAcompanhe com: zenifra vm status --project ${data.project_id}\n`);
+  process.stdout.write('\nNenhum plano inclui disco: o disco e cobrado a parte, inteiro, por GB (de 20 a 1024 GiB).\n');
 }
 
 async function requireVmProject(session, flags, commandKey) {
@@ -4105,8 +4007,8 @@ async function handleVmStatus(session, flags) {
     { field: 'Plano', value: project.plan },
     { field: 'Imagem', value: vm.image },
     { field: 'Usuario', value: vm.default_user },
-    { field: 'IPv6', value: vm.ipv6 || undefined },
-    { field: 'SSH', value: vm.ssh_command || undefined },
+    { field: 'Endereco interno', value: vm.internal_hostname || undefined },
+    { field: 'Disco', value: vm.disk_gib ? `${vm.disk_gib} GiB` : undefined },
     { field: 'Banda', value: bandwidth },
     { field: transfer?.period ? `Trafego (${transfer.period})` : 'Trafego', value: transfer ? `${formatBytes(transfer.used_bytes)} de ${formatBytes(transfer.quota_bytes)}` : undefined },
   ]);
@@ -7181,9 +7083,8 @@ async function main() {
     if (command === 'storage' && subcommand === 'keys' && positional.length === 2) return handleStorageKeys(session, flags);
     if (command === 'storage' && subcommand === 'usage') return handleStorageUsage(session, flags);
     if (command === 'vm' && subcommand === 'plans') return handleVmPlans(session, flags);
-    if (command === 'vm' && subcommand === 'images') return handleVmImages(session, flags);
     if (command === 'vm' && subcommand === 'list') return handleProjects(session, { ...flags, type: 'vm' });
-    if (command === 'vm' && subcommand === 'create') return handleVmCreate(session, flags);
+    if (command === 'vm' && subcommand === 'create') throw new CliError(PUBLIC_ERROR_CODE_MESSAGES.VM_CREATION_AGENT_ONLY);
     if (command === 'vm' && subcommand === 'status') return handleVmStatus(session, flags);
     if (command === 'vm' && ['start', 'stop', 'restart'].includes(subcommand)) return handleVmPower(session, flags, subcommand);
     if (command === 'vm' && subcommand === 'delete') return handleVmDelete(session, flags);

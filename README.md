@@ -168,12 +168,12 @@ zenifra storage usage --month 2026-09
 - `keys create` mostra o segredo da chave uma unica vez. O CLI nao grava o segredo em arquivo nem em log: guarde-o em um cofre de segredos. `--access` aceita `read`, `read_write` ou `full`; sem `--buckets`, a chave vale para todos os buckets.
 - `usage` mostra o consumo do mes atual ou de um dos 12 meses anteriores, em reais; no `--json`, os valores vem em centavos.
 
-## Maquinas virtuais (VPS)
+## Maquinas virtuais
+
+A VM nasce junto com o agente de IA: no console, ao criar o agente, marque "Criar VM para utilizacao com Docker". O CLI nao cria VM; ele lista, mostra e liga/desliga as VMs que ja existem.
 
 ```bash
 zenifra vm plans
-zenifra vm images
-zenifra vm create --name web --plan 1vcpu-1gib --ssh-key ~/.ssh/id_ed25519.pub
 zenifra vm list
 zenifra vm status --project <project-id>
 zenifra vm stop --project <project-id>
@@ -182,10 +182,11 @@ zenifra vm restart --project <project-id>
 zenifra vm delete --project <project-id> --yes
 ```
 
-- `vm create` mostra a senha do console uma unica vez: guarde-a em um cofre de segredos. Se repetir a criacao com a mesma `--idempotency-key`, a resposta nao traz a senha: redefina-a pelo console.
-- `vm status` mostra o IPv6, o comando SSH, a banda e o trafego do mes. IPv6 e SSH aparecem como `-` enquanto a VM ainda esta sendo criada.
+- A VM tem acesso so interno: o agente e os apps da organizacao chegam nela pelas Conexoes, no endereco interno `<nome-da-vm>.<id-da-org>.zenifra.local`. `vm status` mostra esse endereco (`-` ate a primeira Conexao), o disco e o trafego do mes.
+- Apagar, parar ou retomar o agente faz o mesmo com a VM dele.
+- `vm plans` mostra os precos por hora, mes e ano (no anual voce paga 11 meses e leva 12). Nenhum plano inclui disco: o disco e cobrado a parte, inteiro, por GB (de 20 a 1024 GiB).
 - `vm delete` apaga a VM e o disco dela e exige `--yes`.
-- O console serial e a reinstalacao da VM ficam no console da Zenifra.
+- Console no navegador, tela da maquina e reinstalacao ficam no console da Zenifra.
 
 ## Metricas de bancos Key Value, Cache e Queue
 
