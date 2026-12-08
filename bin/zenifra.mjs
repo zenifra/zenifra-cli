@@ -2146,6 +2146,23 @@ const PUBLIC_ERROR_CODE_MESSAGES = {
   USAGE_PERIOD_NOT_AVAILABLE: 'O consumo esta disponivel para o mes atual e para os 12 meses anteriores.',
 };
 
+// O 409 de estado traz project_status: a mensagem diz o estado do projeto e o que fazer.
+const PROJECT_STATE_MESSAGES = {
+  running: 'O projeto ja esta em execucao. Nada precisa ser feito.',
+  stopped: 'O projeto esta parado. Retome com "zenifra project resume" e tente de novo.',
+  creating: 'O projeto ainda esta sendo criado. Aguarde ate ele ficar em execucao e tente de novo.',
+  downloading: 'O projeto ainda esta sendo preparado. Aguarde ate ele ficar em execucao e tente de novo.',
+  failed: 'O projeto nao conseguiu iniciar. Veja os logs com "zenifra project logs", corrija a causa e tente de novo.',
+  failing: 'O projeto esta em execucao com instancias indisponiveis. Veja os logs com "zenifra project logs" para encontrar a causa.',
+  deleted: 'O projeto foi removido, entao esta acao nao esta mais disponivel.',
+};
+
+function projectStateMessage(payload) {
+  if (payload?.code !== 'PROJECT_STATE_CONFLICT' || !Object.hasOwn(PROJECT_STATE_MESSAGES, String(payload?.project_status))) return null;
+  if (payload.message === 'The project is already stopped, so no action is needed.') return 'O projeto ja esta parado. Nada precisa ser feito.';
+  return PROJECT_STATE_MESSAGES[payload.project_status];
+}
+
 async function request(session, flags, method, path, {
   body,
   orgId,
@@ -2232,6 +2249,8 @@ async function request(session, flags, method, path, {
     if (response.status === 402 && path.includes('/metrics') && /support metrics/i.test(String(message))) {
       throw httpError('Este projeto nao possui acesso a metricas.');
     }
+    const stateMessage = projectStateMessage(payload);
+    if (stateMessage) throw httpError(stateMessage);
     if (Object.hasOwn(PUBLIC_ERROR_CODE_MESSAGES, payload?.code)) {
       throw httpError(PUBLIC_ERROR_CODE_MESSAGES[payload.code]);
     }

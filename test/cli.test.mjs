@@ -1664,6 +1664,27 @@ for (const [status, code, expected] of lifecycleRefusals) {
   });
 }
 
+const stateRefusals = [
+  ['resume', 'running', 'The project is already running, so no action is needed.', 'O projeto ja esta em execucao. Nada precisa ser feito.'],
+  ['stop', 'stopped', 'The project is already stopped, so no action is needed.', 'O projeto ja esta parado. Nada precisa ser feito.'],
+  ['resume', 'failed', 'raw', 'Veja os logs com "zenifra project logs"'],
+];
+
+for (const [action, projectStatus, apiMessage, expected] of stateRefusals) {
+  test(`project ${action} on a ${projectStatus} project says the state and what to do`, async () => {
+    await withCliServer(async (req, res) => {
+      assertApiKeyAuth(req);
+      assert.equal(req.url, `/v1/project/proj_1/${action}`);
+      jsonResponse(res, 409, { status: 'failed', code: 'PROJECT_STATE_CONFLICT', message: apiMessage, project_status: projectStatus });
+    }, async ({ apiBase, configDir }) => {
+      const result = await runCli(['project', action, '--project', 'proj_1'], { apiBase, configDir });
+
+      assert.equal(result.code, 1);
+      assert.ok(result.stderr.includes(expected), result.stderr);
+    });
+  });
+}
+
 test('project metrics renders native Valkey cache metrics for humans', async () => {
   await withCliServer(async (req, res) => {
     assertApiKeyAuth(req);
