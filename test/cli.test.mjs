@@ -7104,7 +7104,15 @@ test('vm plans print exact prices, the yearly price and the disk apart, without 
     display_name: 'VM Essencial',
     prices: { hourly: 6, monthly: 3490, yearly: 38390 },
     features: [],
-    permissions: { cpu: 1, memory_gib: 1, bandwidth_mbps: 50, transfer_gib: 50, type_product: 'vm' },
+    permissions: { cpu: 1, memory_gib: 1, bandwidth_mbps: 50, upload_mbps: 25, transfer_gib: 50, type_product: 'vm' },
+    disk: { min_gib: 20, default_gib: 20, max_gib: 1024 },
+  }, {
+    plan: '1vcpu-2gib',
+    display_name: 'VM Desenvolvedor',
+    prices: { hourly: 8, monthly: 4490, yearly: 49390 },
+    features: [],
+    // A Core before the split upload sends only the download.
+    permissions: { cpu: 1, memory_gib: 2, bandwidth_mbps: 100, transfer_gib: 200, type_product: 'vm' },
     disk: { min_gib: 20, default_gib: 20, max_gib: 1024 },
   }];
   await withCliServer(async (req, res) => {
@@ -7115,7 +7123,9 @@ test('vm plans print exact prices, the yearly price and the disk apart, without 
   }, async ({ apiBase, configDir }) => {
     const result = await runCli(['vm', 'plans'], { apiBase, configDir, envApiKey: null });
     assert.equal(result.code, 0, result.stderr);
-    assert.match(result.stdout, /1vcpu-1gib\s+VM Essencial\s+1\s+1 GiB\s+50 Mbps\s+50 GiB\s+R\$\s?0,06\s+R\$\s?34,90\s+R\$\s?383,90/);
+    assert.match(result.stdout, /Download\/Upload/);
+    assert.match(result.stdout, /1vcpu-1gib\s+VM Essencial\s+1\s+1 GiB\s+50\/25 Mbps\s+50 GiB\s+R\$\s?0,06\s+R\$\s?34,90\s+R\$\s?383,90/);
+    assert.match(result.stdout, /1vcpu-2gib\s+VM Desenvolvedor\s+1\s+2 GiB\s+100 Mbps\s+200 GiB/);
     assert.match(result.stdout, /Nenhum plano inclui disco/);
     assert.deepEqual(JSON.parse((await runCli(['vm', 'plans', '--json'], { apiBase, configDir, envApiKey: null })).stdout), plans);
   });
@@ -7146,7 +7156,7 @@ test('vm list asks only for vm projects', async () => {
 const vmProject = (extra = {}) => ({
   id: 'p1', name: 'web', status: 'running', plan: '1vcpu-1gib', type_project: 'vm', console_password: 'nao-deve-sair',
   vm: {
-    image: 'ubuntu-24.04', default_user: 'dev', internal_hostname: 'web.org_1.zenifra.local', disk_gib: 20, bandwidth_mbps: 50,
+    image: 'ubuntu-24.04', default_user: 'dev', internal_hostname: 'web.org_1.zenifra.local', disk_gib: 20, bandwidth_mbps: 50, upload_mbps: 25,
     transfer: { period: '2026-11', used_bytes: 1610612736, quota_bytes: 53687091200, throttled: false },
   },
   ...extra,
@@ -7164,12 +7174,16 @@ test('vm status shows the internal address, the disk and the transfer use', asyn
     assert.match(ok.stdout, /Usuario\s+dev/);
     assert.match(ok.stdout, /Endereco interno\s+web\.org_1\.zenifra\.local/);
     assert.match(ok.stdout, /Disco\s+20 GiB/);
-    assert.match(ok.stdout, /Banda\s+50 Mbps/);
+    assert.match(ok.stdout, /Velocidade\s+50 Mbps de download e 25 Mbps de upload/);
     assert.match(ok.stdout, /Trafego \(2026-11\)\s+1\.5 GB de 50 GB/);
     assert.doesNotMatch(ok.stdout, /IPv6|SSH/);
 
-    project = vmProject({ vm: { ...vmProject().vm, bandwidth_mbps: 10, transfer: { ...vmProject().vm.transfer, throttled: true } } });
-    assert.match((await run()).stdout, /10 Mbps \(franquia do mes esgotada\)/);
+    project = vmProject({ vm: { ...vmProject().vm, bandwidth_mbps: 20, upload_mbps: 20, transfer: { ...vmProject().vm.transfer, throttled: true } } });
+    assert.match((await run()).stdout, /20 Mbps de download e 20 Mbps de upload \(franquia do mes esgotada\)/);
+
+    const { upload_mbps: _upload, ...olderVm } = vmProject().vm;
+    project = vmProject({ vm: olderVm });
+    assert.match((await run()).stdout, /Velocidade\s+50 Mbps\s*\n/);
 
     project = vmProject({ status: 'creating', vm: { image: 'ubuntu-24.04', default_user: 'dev', internal_hostname: null, disk_gib: 20, bandwidth_mbps: 50, transfer: null } });
     const creating = await run();

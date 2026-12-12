@@ -782,7 +782,7 @@ const HELP_SPECS = [
     description: 'Mostra o estado, o endereco interno, o disco e o trafego da maquina virtual.',
     flags: ['--project <id>  ID da VM.', '--json          Imprime a resposta em JSON.'],
     examples: ['zenifra vm status --project proj_1'],
-    output: 'Campo              Valor\n-----------------  ----------------------------------------\nID                 proj_1\nNome               meu-agente-docker\nStatus             running\nPlano              1vcpu-2gib\nImagem             ubuntu-24.04\nUsuario            dev\nEndereco interno   meu-agente-docker.org_1.zenifra.local\nDisco              20 GiB\nBanda              100 Mbps\nTrafego (2026-12)  1.5 GB de 200 GB',
+    output: 'Campo              Valor\n-----------------  ----------------------------------------\nID                 proj_1\nNome               meu-agente-docker\nStatus             running\nPlano              1vcpu-2gib\nImagem             ubuntu-24.04\nUsuario            dev\nEndereco interno   meu-agente-docker.org_1.zenifra.local\nDisco              20 GiB\nVelocidade         100 Mbps de download e 50 Mbps de upload\nTrafego (2026-12)  1.5 GB de 200 GB',
     notes: ['O endereco interno aparece como "-" ate a primeira Conexao com a VM.'],
   },
   {
@@ -824,8 +824,8 @@ const HELP_SPECS = [
     description: 'Lista os planos de maquina virtual com recursos e precos. Nao exige login.',
     flags: ['--json  Imprime a resposta em JSON.'],
     examples: ['zenifra vm plans', 'zenifra vm plans --json'],
-    output: 'Plano       Nome          vCPU  Memoria  Banda    Trafego/mes  Hora     Mes       Ano\n----------  ------------  ----  -------  -------  -----------  -------  --------  ---------\n1vcpu-1gib  VM Essencial  1     1 GiB    50 Mbps  50 GiB       R$ 0,06  R$ 34,90  R$ 383,90\n\nNenhum plano inclui disco: o disco e cobrado a parte, inteiro, por GB (de 20 a 1024 GiB).',
-    jsonOutput: '[{"plan":"1vcpu-1gib","display_name":"VM Essencial","prices":{"hourly":6,"monthly":3490,"yearly":38390},"permissions":{"cpu":1,"memory_gib":1,"bandwidth_mbps":50,"transfer_gib":50,"type_product":"vm"},"disk":{"min_gib":20,"default_gib":20,"max_gib":1024}}]',
+    output: 'Plano       Nome          vCPU  Memoria  Download/Upload  Trafego/mes  Hora     Mes       Ano\n----------  ------------  ----  -------  ---------------  -----------  -------  --------  ---------\n1vcpu-1gib  VM Essencial  1     1 GiB    50/25 Mbps       50 GiB       R$ 0,06  R$ 34,90  R$ 383,90\n\nNenhum plano inclui disco: o disco e cobrado a parte, inteiro, por GB (de 20 a 1024 GiB).',
+    jsonOutput: '[{"plan":"1vcpu-1gib","display_name":"VM Essencial","prices":{"hourly":6,"monthly":3490,"yearly":38390},"permissions":{"cpu":1,"memory_gib":1,"bandwidth_mbps":50,"upload_mbps":25,"transfer_gib":50,"type_product":"vm"},"disk":{"min_gib":20,"default_gib":20,"max_gib":1024}}]',
     notes: ['No anual voce paga 11 meses e leva 12.'],
   },
   {
@@ -3986,7 +3986,8 @@ async function handleVmPlans(session, flags) {
     { label: 'Nome', value: (item) => item.display_name ?? '-' },
     { label: 'vCPU', value: (item) => vmUnit(item.permissions?.cpu, '') },
     { label: 'Memoria', value: (item) => vmUnit(item.permissions?.memory_gib, ' GiB') },
-    { label: 'Banda', value: (item) => vmUnit(item.permissions?.bandwidth_mbps, ' Mbps') },
+    // bandwidth_mbps is the download; a Core before the split upload sends only it.
+    { label: 'Download/Upload', value: (item) => (item.permissions?.upload_mbps === undefined ? vmUnit(item.permissions?.bandwidth_mbps, ' Mbps') : `${item.permissions.bandwidth_mbps}/${item.permissions.upload_mbps} Mbps`) },
     { label: 'Trafego/mes', value: (item) => vmUnit(item.permissions?.transfer_gib, ' GiB') },
     { label: 'Hora', value: (item) => formatBrlFromCents(item.prices?.hourly) },
     { label: 'Mes', value: (item) => formatBrlFromCents(item.prices?.monthly) },
@@ -4016,9 +4017,12 @@ async function handleVmStatus(session, flags) {
     return printJson({ id, name, status, plan, type_project, vm: vmView });
   }
   const transfer = vm.transfer;
+  const speed = vm.upload_mbps === undefined || vm.upload_mbps === null
+    ? `${vm.bandwidth_mbps} Mbps`
+    : `${vm.bandwidth_mbps} Mbps de download e ${vm.upload_mbps} Mbps de upload`;
   const bandwidth = vm.bandwidth_mbps === undefined || vm.bandwidth_mbps === null
     ? undefined
-    : `${vm.bandwidth_mbps} Mbps${transfer?.throttled ? ' (franquia do mes esgotada)' : ''}`;
+    : `${speed}${transfer?.throttled ? ' (franquia do mes esgotada)' : ''}`;
   printFieldTable([
     { field: 'ID', value: project.id ?? projectId },
     { field: 'Nome', value: project.name },
@@ -4028,7 +4032,7 @@ async function handleVmStatus(session, flags) {
     { field: 'Usuario', value: vm.default_user },
     { field: 'Endereco interno', value: vm.internal_hostname || undefined },
     { field: 'Disco', value: vm.disk_gib ? `${vm.disk_gib} GiB` : undefined },
-    { field: 'Banda', value: bandwidth },
+    { field: 'Velocidade', value: bandwidth },
     { field: transfer?.period ? `Trafego (${transfer.period})` : 'Trafego', value: transfer ? `${formatBytes(transfer.used_bytes)} de ${formatBytes(transfer.quota_bytes)}` : undefined },
   ]);
 }
