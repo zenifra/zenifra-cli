@@ -588,6 +588,8 @@ test('every routed command has command-specific help', async () => {
     ['deployments'],
     ['deploy'],
     ['deploy', 'watch'],
+    ['vm', 'create'],
+    ['vm', 'images'],
   ];
   const configDir = await mkdtemp(join(tmpdir(), 'zenifra-cli-test-'));
 
@@ -1393,6 +1395,121 @@ test('auth api-key with --profile creates and activates the target profile', asy
   } finally {
     await rm(configDir, { recursive: true, force: true });
   }
+});
+
+test('auth api-key --profile keeps the active profile used by automations unless --activate', async () => {
+  const configDir = await mkdtemp(join(tmpdir(), 'zenifra-cli-test-'));
+  try {
+    await writeProfiles(configDir, {
+      version: 1,
+      activeProfile: 'prod',
+      profiles: { prod: { name: 'prod', apiBaseUrl: 'https://api.zenifra.com/v1', authMode: 'api_key', apiKey: 'prod_key' } },
+    });
+    const kept = await runCli(['auth', 'api-key', '--profile', 'staging', '--key', apiKey], { configDir, envApiKey: null });
+    assert.equal(kept.code, 0, kept.stderr);
+    assert.match(kept.stdout, /Perfil "staging" salvo\. O perfil ativo continua "prod".*--profile staging, ZENIFRA_PROFILE=staging ou "zenifra profile use staging"/);
+    let profiles = JSON.parse(await readFile(join(configDir, 'profiles.json'), 'utf8'));
+    assert.equal(profiles.activeProfile, 'prod');
+    assert.equal(profiles.profiles.staging.apiKey, apiKey);
+    assert.equal(profiles.profiles.prod.apiKey, 'prod_key');
+
+    const activated = await runCli(['auth', 'api-key', '--profile', 'staging', '--key', apiKey, '--activate'], { configDir, envApiKey: null });
+    assert.equal(activated.code, 0, activated.stderr);
+    assert.doesNotMatch(activated.stdout, /continua/);
+    profiles = JSON.parse(await readFile(join(configDir, 'profiles.json'), 'utf8'));
+    assert.equal(profiles.activeProfile, 'staging');
+  } finally {
+    await rm(configDir, { recursive: true, force: true });
+  }
+});
+
+test('--profile and ZENIFRA_PROFILE run one command with another profile without switching the active one', async () => {
+  const seen = [];
+  await withCliServer(async (req, res) => {
+    seen.push(req.headers.authorization);
+    jsonResponse(res, 200, { status: 'success', data: { projects: [], pagination: { page: 1, limit: 15, total: 0, pages: 0 } } });
+  }, async ({ apiBase, configDir }) => {
+    await writeProfiles(configDir, {
+      version: 1,
+      activeProfile: 'one',
+      profiles: {
+        one: { name: 'one', apiBaseUrl: apiBase, authMode: 'api_key', apiKey: 'key_one' },
+        two: { name: 'two', apiBaseUrl: apiBase, authMode: 'api_key', apiKey: 'key_two' },
+      },
+    });
+    const flag = await runCli(['projects', '--profile', 'two'], { apiBase, configDir, envApiKey: null });
+    const env = await runCli(['projects'], { apiBase, configDir, envApiKey: null, extraEnv: { ZENIFRA_PROFILE: 'two' } });
+    const active = await runCli(['projects'], { apiBase, configDir, envApiKey: null });
+    for (const result of [flag, env, active]) assert.equal(result.code, 0, result.stderr);
+    assert.deepEqual(seen, ['Bearer key_two', 'Bearer key_two', 'Bearer key_one']);
+    const whoami = await runCli(['whoami', '--json'], { apiBase, configDir, envApiKey: null, extraEnv: { ZENIFRA_PROFILE: 'two' } });
+    assert.equal(JSON.parse(whoami.stdout).profile, 'two');
+    const missing = await runCli(['projects', '--profile', 'nope'], { apiBase, configDir, envApiKey: null });
+    assert.equal(missing.code, 1);
+    assert.match(missing.stderr, /Perfil nao encontrado: nope \(--profile\)/);
+    const profiles = JSON.parse(await readFile(join(configDir, 'profiles.json'), 'utf8'));
+    assert.equal(profiles.activeProfile, 'one');
+  });
+});
+
+function loginServerHandler(organizations, calls = []) {
+  return async (req, res) => {
+    calls.push(`${req.method} ${req.url}`);
+    if (req.method === 'PATCH' && req.url === '/v1/authentication') return jsonResponse(res, 200, { status: 'success', data: { token: 'fresh_user_token' } });
+    if (req.method === 'GET' && req.url === '/v1/organizations') {
+      assert.equal(req.headers.authorization, 'Bearer fresh_user_token');
+      return jsonResponse(res, 200, { status: 'success', data: organizations });
+    }
+    jsonResponse(res, 404, { status: 'failed', message: 'not found' });
+  };
+}
+const LOGIN_ARGS = ['auth', 'login', '--email', 'pessoa-de-teste', '--password', 'fixture-pass'];
+const TWO_ORGS = [{ id: 'org_1', name: 'Pessoal' }, { id: 'org_2', name: 'Empresa' }];
+
+test('auth login without a terminal and without --org saves the session and lists the organizations to choose', async () => {
+  await withCliServer(loginServerHandler(TWO_ORGS), async ({ apiBase, configDir }) => {
+    const result = await runCli(LOGIN_ARGS, { apiBase, configDir, envApiKey: null, stdin: '' });
+    assert.equal(result.code, 0, result.stderr);
+    assert.match(result.stdout, /Login realizado com sucesso\./);
+    assert.doesNotMatch(result.stderr, /Organizacao invalida/);
+    assert.match(result.stderr, /Login salvo\. Este usuario tem 2 organizacoes e nenhuma foi escolhida.*"zenifra org set --org <id>"/);
+    assert.match(result.stderr, /org_1\s+Pessoal\n\s+org_2\s+Empresa/);
+    const profiles = JSON.parse(await readFile(join(configDir, 'profiles.json'), 'utf8'));
+    assert.equal(profiles.profiles.default.accessToken, 'fresh_user_token');
+    assert.equal(profiles.profiles.default.selectedOrganizationId, undefined);
+  });
+});
+
+test('auth login --org selects the organization, and a single organization is chosen alone', async () => {
+  await withCliServer(loginServerHandler(TWO_ORGS), async ({ apiBase, configDir }) => {
+    const result = await runCli([...LOGIN_ARGS, '--org', 'org_2'], { apiBase, configDir, envApiKey: null, stdin: '' });
+    assert.equal(result.code, 0, result.stderr);
+    assert.match(result.stdout, /Organizacao ativa: org_2/);
+    const profiles = JSON.parse(await readFile(join(configDir, 'profiles.json'), 'utf8'));
+    assert.equal(profiles.profiles.default.selectedOrganizationId, 'org_2');
+
+    const unknown = await runCli([...LOGIN_ARGS, '--org', 'org_9'], { apiBase, configDir, envApiKey: null, stdin: '' });
+    assert.equal(unknown.code, 1);
+    assert.match(unknown.stderr, /Login salvo, mas a organizacao org_9 nao esta disponivel para este usuario.*\n\s+org_1\s+Pessoal/);
+  });
+  await withCliServer(loginServerHandler([TWO_ORGS[0]]), async ({ apiBase, configDir }) => {
+    const result = await runCli(LOGIN_ARGS, { apiBase, configDir, envApiKey: null, stdin: '' });
+    assert.equal(result.code, 0, result.stderr);
+    assert.match(result.stdout, /Organizacao ativa: org_1/);
+  });
+});
+
+test('commands without a terminal explain how to pick the organization instead of "Organizacao invalida"', async () => {
+  await withCliServer(loginServerHandler(TWO_ORGS), async ({ apiBase, configDir }) => {
+    await writeProfiles(configDir, {
+      version: 1,
+      activeProfile: 'default',
+      profiles: { default: { name: 'default', apiBaseUrl: apiBase, authMode: 'access_token', accessToken: 'fresh_user_token' } },
+    });
+    const result = await runCli(['vm', 'list'], { apiBase, configDir, envApiKey: null, stdin: '' });
+    assert.equal(result.code, 1);
+    assert.match(result.stderr, /Nenhuma organizacao escolhida\. Escolha uma com "zenifra org set --org <id>" ou use --org <id> no comando:\n\s+org_1\s+Pessoal/);
+  });
 });
 
 test('profile use switches the active profile used by existing commands', async () => {
@@ -7045,15 +7162,17 @@ test('Key Value, Cache and Queue examples create with the catalog version and no
   }
 });
 
-test('vm help covers every subcommand, says the vm comes with the agent and has no internal names', async () => {
+test('vm help covers every subcommand, explains creation and the one-time password, and has no internal names', async () => {
   const configDir = await mkdtemp(join(tmpdir(), 'zenifra-cli-'));
   try {
     const general = await runCli(['--help'], { configDir });
     assert.match(general.stdout, /zenifra vm list/);
-    assert.doesNotMatch(general.stdout, /zenifra vm create|zenifra vm images|zenifra vps/);
+    assert.match(general.stdout, /zenifra vm create --name <name> --plan <vm-plan>/);
+    assert.match(general.stdout, /zenifra vm images/);
+    assert.doesNotMatch(general.stdout, /zenifra vps/);
 
     const outputs = [];
-    for (const sub of ['', 'create', 'list', 'status', 'start', 'stop', 'restart', 'delete', 'plans']) {
+    for (const sub of ['', 'create', 'list', 'status', 'start', 'stop', 'restart', 'delete', 'plans', 'images']) {
       const args = sub ? ['vm', sub, '--help'] : ['vm', '--help'];
       const result = await runCli(args, { configDir });
       assert.equal(result.code, 0, `${args.join(' ')}\n${result.stderr}`);
@@ -7061,40 +7180,209 @@ test('vm help covers every subcommand, says the vm comes with the agent and has 
       assert.match(result.stdout, /Examples:/);
       outputs.push(result.stdout);
     }
-    for (const sub of ['status', 'start', 'stop', 'restart', 'delete']) {
+    for (const sub of ['create', 'status', 'start', 'stop', 'restart', 'delete']) {
       const result = await runCli(['vm', sub], { configDir });
       assert.equal(result.code, 1, `vm ${sub}`);
       assert.match(result.stdout, /Usage:/);
       assert.equal(result.stderr, '');
     }
     assert.match(outputs[0], /Criar VM para utilizacao com Docker/);
-    assert.match(outputs[1], /nasce junto com o agente/);
+    assert.match(outputs[1], /--ssh-key-file <file>/);
+    assert.match(outputs[1], /--storage <ephemeral\|local\|replicated>/);
+    assert.match(outputs[1], /aparece uma unica vez/);
+    assert.match(outputs[1], /--idempotency-key/);
     assert.match(outputs[3], /Endereco interno\s+meu-agente-docker\.org_1\.zenifra\.local/);
+    assert.match(outputs[9], /Lista as imagens de sistema/);
     assert.match((await runCli(['projects', '--help'], { configDir })).stdout, /--type <[^>]*\|vm>/);
     const readme = await readFile(new URL('../README.md', import.meta.url), 'utf8');
     const vmReadme = readme.slice(readme.indexOf('## Maquinas virtuais'), readme.indexOf('## Metricas de bancos'));
     assert.match(vmReadme, /zenifra vm list/);
+    assert.match(vmReadme, /zenifra vm create --name/);
+    assert.match(vmReadme, /zenifra vm images/);
     for (const text of [...outputs, vmReadme]) {
       assert.doesNotMatch(text, /kubevirt|longhorn|\bpod\b|cluster|namespace|multus|calico|cloud-init|harbor|pfsense|fde7:/i);
-      assert.doesNotMatch(text, /ipv6|ip publico|--ssh-key|720 horas/i);
+      assert.doesNotMatch(text, /ipv6|ip publico|720 horas/i);
     }
   } finally {
     await rm(configDir, { recursive: true, force: true });
   }
 });
 
-test('vm create does not create: it says the vm comes with the agent, without calling the API', async () => {
-  let requests = 0;
+const VM_PLANS_FIXTURE = [
+  { plan: '1vcpu-2gib', prices: { hourly: 8, monthly: 4490, yearly: 49390 }, permissions: { cpu: 1, memory_gib: 2, type_product: 'vm' }, disk: { min_gib: 20, default_gib: 20, max_gib: 1024 } },
+  { plan: '2vcpu-4gib', prices: { hourly: 15, monthly: 8390, yearly: 92290 }, permissions: { cpu: 2, memory_gib: 4, type_product: 'vm' }, disk: { min_gib: 20, default_gib: 20, max_gib: 1024 } },
+];
+const VM_IMAGES_FIXTURE = [
+  { id: 'ubuntu-24.04', name: 'Ubuntu', version: '24.04 LTS', default_user: 'ubuntu', default: true },
+  { id: 'ubuntu-24.04-desktop', name: 'Ubuntu Desktop', version: '24.04 LTS (XFCE)', default_user: 'ubuntu', default: false, desktop: true, min_memory_gib: 4 },
+  { id: 'ubuntu-24.04-claude-code', name: 'Ubuntu + Claude Code', version: '24.04 LTS', default_user: 'ubuntu', default: false, docker: true, claude_code: true, min_memory_gib: 4 },
+];
+const VM_IMAGES_FOR_VMS = VM_IMAGES_FIXTURE.filter((image) => !image.claude_code);
+const VM_PUBLIC_KEY_A = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFixtureKeyA dev@notebook';
+const VM_PUBLIC_KEY_B = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFixtureKeyB dev@desktop';
+const VM_CONSOLE_PASSWORD = 'Fixture-Console-Pass-01';
+
+function vmCatalogHandler(onCreate) {
+  return async (req, res) => {
+    if (req.method === 'GET' && req.url === '/v1/project/vm/plans') return jsonResponse(res, 200, { status: 'success', data: VM_PLANS_FIXTURE });
+    if (req.method === 'GET' && req.url === '/v1/project/vm/images') return jsonResponse(res, 200, { status: 'success', data: VM_IMAGES_FIXTURE });
+    if (req.method === 'POST' && req.url === '/v1/project') return onCreate(req, res, await readJson(req));
+    jsonResponse(res, 404, { status: 'failed', message: 'not found' });
+  };
+}
+
+async function writeUserProfile(configDir, apiBase) {
+  await writeProfiles(configDir, {
+    version: 1,
+    activeProfile: 'default',
+    profiles: { default: { name: 'default', apiBaseUrl: apiBase, authMode: 'access_token', accessToken: 'user_token', selectedOrganizationId: 'org_1' } },
+  });
+}
+
+test('vm create sends the VM contract with Idempotency-Key and organization, and prints the console password once', async () => {
+  const creates = [];
+  await withCliServer(vmCatalogHandler((req, res, body) => {
+    creates.push({ headers: req.headers, body });
+    jsonResponse(res, 201, { status: 'success', message: 'project created', data: { project_id: 'proj_vm', status: 'creating', type: 'vm', vm: { console_password: VM_CONSOLE_PASSWORD, ssh_host_public_key: 'ssh-ed25519 AAAAHostKeyFixture' } } });
+  }), async ({ apiBase, configDir }) => {
+    await writeUserProfile(configDir, apiBase);
+    const keyFile = join(configDir, 'id_ed25519.pub');
+    await writeFile(keyFile, `# chaves do time\n${VM_PUBLIC_KEY_A}\n\n${VM_PUBLIC_KEY_B}\n`, 'utf8');
+    const result = await runCli([
+      'vm', 'create', '--name', 'minha-vm', '--plan', '2vcpu-4gib', '--image', 'ubuntu-24.04',
+      '--ssh-key-file', keyFile, '--ssh-key', VM_PUBLIC_KEY_A, '--storage', 'ephemeral', '--disk', '20',
+      '--payment-mode', 'monthly', '--description', 'VM de testes',
+    ], { apiBase, configDir, envApiKey: null });
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(creates.length, 1);
+    const [{ headers, body }] = creates;
+    assert.match(headers['idempotency-key'], /^[0-9a-f-]{36}$/);
+    assert.equal(headers['x-organization-id'], 'org_1');
+    assert.equal(headers.authorization, 'Bearer user_token');
+    assert.deepEqual(body, {
+      name: 'minha-vm',
+      description: 'VM de testes',
+      plan: '2vcpu-4gib',
+      payment_mode: 'monthly',
+      config: { type_project: 'vm', vm: { image: 'ubuntu-24.04', ssh_public_keys: [VM_PUBLIC_KEY_A, VM_PUBLIC_KEY_B], storage: 'ephemeral', disk_gib: 20 } },
+    });
+    assert.match(result.stdout, /VM criada: proj_vm \(minha-vm\), status creating\./);
+    assert.match(result.stdout, new RegExp(`Senha do console: ${VM_CONSOLE_PASSWORD}`));
+    assert.match(result.stdout, /aparece somente agora\. Guarde-a agora em um cofre de senhas: o CLI nao a grava/);
+    assert.match(result.stdout, /Chave publica SSH da VM \(confira no primeiro acesso\): ssh-ed25519 AAAAHostKeyFixture/);
+    assert.match(result.stdout, /zenifra vm status --project proj_vm/);
+    assert.ok(!result.stdout.includes('FixtureKeyA'), 'the customer keys are not echoed');
+    // Nothing the CLI keeps on disk carries the password.
+    assert.ok(!(await readFile(join(configDir, 'profiles.json'), 'utf8')).includes(VM_CONSOLE_PASSWORD));
+  });
+});
+
+test('vm create defaults to hourly and the default image, and --json returns the API answer', async () => {
+  const creates = [];
+  await withCliServer(vmCatalogHandler((req, res, body) => {
+    creates.push({ headers: req.headers, body });
+    jsonResponse(res, 201, { status: 'success', data: { project_id: 'proj_vm', status: 'creating', vm: { console_password: VM_CONSOLE_PASSWORD } } });
+  }), async ({ apiBase, configDir }) => {
+    const result = await runCli(['vm', 'create', '--name', 'api', '--plan', '1vcpu-2gib', '--ssh-key', VM_PUBLIC_KEY_A, '--idempotency-key', 'vm-create-fixture-0001', '--json'], { apiBase, configDir });
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(creates[0].headers['idempotency-key'], 'vm-create-fixture-0001');
+    assert.equal(creates[0].headers['x-organization-id'], undefined);
+    assert.equal(creates[0].body.payment_mode, 'hourly');
+    assert.deepEqual(creates[0].body.config, { type_project: 'vm', vm: { image: 'ubuntu-24.04', ssh_public_keys: [VM_PUBLIC_KEY_A] } });
+    assert.equal(JSON.parse(result.stdout).data.vm.console_password, VM_CONSOLE_PASSWORD);
+  });
+});
+
+test('vm create sends the chosen image and warns when a replay has no password', async () => {
+  const creates = [];
+  await withCliServer(vmCatalogHandler((req, res, body) => {
+    creates.push(body);
+    jsonResponse(res, 201, { status: 'success', data: { project_id: 'proj_vm', status: 'creating', type: 'vm' } });
+  }), async ({ apiBase, configDir }) => {
+    const result = await runCli(['vm', 'create', '--name', 'desktop', '--plan', '2vcpu-4gib', '--image', 'ubuntu-24.04-desktop', '--ssh-key', VM_PUBLIC_KEY_A, '--storage', 'ephemeral', '--disk', '20'], { apiBase, configDir });
+    assert.equal(result.code, 0, result.stderr);
+    assert.deepEqual(creates[0].config.vm, { image: 'ubuntu-24.04-desktop', ssh_public_keys: [VM_PUBLIC_KEY_A], storage: 'ephemeral', disk_gib: 20 });
+    assert.match(result.stdout, /A senha do console nao aparece de novo neste pedido repetido/);
+  });
+});
+
+test('vm create validates locally and never sends a private key', async () => {
+  let creates = 0;
+  await withCliServer(vmCatalogHandler((_req, res) => {
+    creates += 1;
+    jsonResponse(res, 201, { status: 'success', data: {} });
+  }), async ({ apiBase, configDir, requests }) => {
+    const privateKey = join(configDir, 'id_ed25519');
+    await writeFile(privateKey, '-----BEGIN OPENSSH PRIVATE KEY-----\nfixture\n-----END OPENSSH PRIVATE KEY-----\n', 'utf8');
+    const cases = [
+      [['--name', 'web', '--plan', '2vcpu-4gib', '--ssh-key-file', privateKey], /parece uma chave privada/],
+      [['--name', 'web', '--plan', '2vcpu-4gib', '--ssh-key-file', join(configDir, 'nao-existe.pub')], /arquivo nao encontrado/],
+      [['--name', 'Web_1', '--plan', '2vcpu-4gib', '--ssh-key', VM_PUBLIC_KEY_A], /ate 32 letras minusculas/],
+      [['--name', 'web', '--ssh-key', VM_PUBLIC_KEY_A], /Informe o plano da VM com --plan/],
+      [['--name', 'web', '--plan', '2vcpu-4gib', '--storage', 'ssd', '--ssh-key', VM_PUBLIC_KEY_A], /ephemeral .* local .* replicated/],
+      [['--name', 'web', '--plan', '2vcpu-4gib', '--payment-mode', 'weekly', '--ssh-key', VM_PUBLIC_KEY_A], /hourly, monthly ou yearly/],
+      [['--name', 'web', '--plan', '2vcpu-4gib', '--disk', '10.5', '--ssh-key', VM_PUBLIC_KEY_A], /disco inteiro entre 20 e 1024 GiB/],
+      [['--name', 'web', '--plan', 'premium', '--ssh-key', VM_PUBLIC_KEY_A], /Plano de VM invalido: "premium"\. Planos de VM: 1vcpu-2gib, 2vcpu-4gib/],
+      [['--name', 'web', '--plan', '2vcpu-4gib', '--image', 'windows', '--ssh-key', VM_PUBLIC_KEY_A], /Imagem de VM invalida: "windows"\. Imagens: ubuntu-24\.04, ubuntu-24\.04-desktop\. /],
+      [['--name', 'web', '--plan', '1vcpu-2gib', '--image', 'ubuntu-24.04-desktop', '--ssh-key', VM_PUBLIC_KEY_A], /pelo menos 4 GiB de memoria; 1vcpu-2gib tem 2 GiB/],
+      [['--name', 'web', '--plan', '2vcpu-4gib', '--image', 'ubuntu-24.04-claude-code', '--ssh-key', VM_PUBLIC_KEY_A], /Claude Code e criado em Agentes.*Agentes > Criar agente/],
+      [['--name', 'web', '--plan', '2vcpu-4gib', '--disk', '2000', '--ssh-key', VM_PUBLIC_KEY_A], /entre 20 e 1024 GiB para o plano 2vcpu-4gib/],
+      [['--name', 'web', '--plan', '2vcpu-4gib'], /ao menos uma chave SSH publica.*--ssh-key-file ~\/\.ssh\/id_ed25519\.pub/],
+    ];
+    for (const [args, pattern] of cases) {
+      const before = requests.length;
+      const result = await runCli(['vm', 'create', ...args], { apiBase, configDir });
+      assert.equal(result.code, 1, args.join(' '));
+      assert.match(result.stderr, pattern, args.join(' '));
+      if (pattern.source.includes('privada')) assert.equal(requests.length, before, 'a private key stops before any request');
+    }
+    assert.equal(creates, 0);
+  });
+});
+
+test('vm create explains refusals in Portuguese and how to repeat after a dropped connection', async () => {
+  let mode = 'agent-only';
+  await withCliServer(vmCatalogHandler((req, res) => {
+    if (mode === 'agent-only') return jsonResponse(res, 403, { status: 'failed', code: 'VM_CREATION_AGENT_ONLY', message: 'Virtual machines are created together with an agent' });
+    if (mode === 'capacity') return jsonResponse(res, 409, { status: 'failed', code: 'VM_CAPACITY_UNAVAILABLE', message: 'There is no capacity available for this plan right now' });
+    req.socket.destroy();
+  }), async ({ apiBase, configDir }) => {
+    const args = ['vm', 'create', '--name', 'web', '--plan', '2vcpu-4gib', '--ssh-key', VM_PUBLIC_KEY_A, '--idempotency-key', 'vm-create-fixture-0002'];
+    let result = await runCli(args, { apiBase, configDir });
+    assert.equal(result.code, 1);
+    assert.match(result.stderr, /criacao direta de VM ainda nao esta liberada para esta organizacao.*Criar VM para utilizacao com Docker/);
+    mode = 'capacity';
+    result = await runCli(args, { apiBase, configDir });
+    assert.match(result.stderr, /Nao ha capacidade disponivel para este plano agora/);
+    mode = 'drop';
+    result = await runCli(args, { apiBase, configDir });
+    assert.equal(result.code, 1);
+    assert.match(result.stderr, /repita o mesmo comando com --idempotency-key vm-create-fixture-0002 para nao criar outra/);
+  });
+});
+
+test('create project with a VM plan points to vm create instead of "Plano invalido"', async () => {
+  await withCliServer(async (_req, res) => jsonResponse(res, 404, { status: 'failed', message: 'not found' }), async ({ apiBase, configDir, requests }) => {
+    const result = await runCli(['create', 'project', '--name', 'vm', '--plan', '2vcpu-4gib', '--payment-mode', 'hourly', '--config', '{"type_project":"vm"}'], { apiBase, configDir });
+    assert.equal(result.code, 1);
+    assert.doesNotMatch(result.stderr, /Plano invalido/);
+    assert.match(result.stderr, /"2vcpu-4gib" e um plano de maquina virtual\. Crie a VM com "zenifra vm create --name <nome> --plan 2vcpu-4gib/);
+    assert.equal(requests.length, 0);
+  });
+});
+
+test('vm images lists the catalog without a token', async () => {
   await withCliServer(async (req, res) => {
-    requests += 1;
+    assert.equal(req.headers.authorization, undefined);
+    if (req.method === 'GET' && req.url === '/v1/project/vm/images') return jsonResponse(res, 200, { status: 'success', data: VM_IMAGES_FIXTURE });
     jsonResponse(res, 404, { status: 'failed', message: 'not found' });
   }, async ({ apiBase, configDir }) => {
-    for (const args of [['vm', 'create'], ['vm', 'create', '--org', 'org_1', '--name', 'web', '--plan', '1vcpu-1gib']]) {
-      const result = await runCli(args, { apiBase, configDir });
-      assert.equal(result.code, 1, args.join(' '));
-      assert.match(result.stderr, /A VM nasce junto com o agente de IA: no console, crie o agente e marque "Criar VM para utilizacao com Docker"\./);
-    }
-    assert.equal(requests, 0);
+    const result = await runCli(['vm', 'images'], { apiBase, configDir, envApiKey: null });
+    assert.equal(result.code, 0, result.stderr);
+    assert.match(result.stdout, /ubuntu-24\.04\s+Ubuntu 24\.04 LTS\s+ubuntu\s+-\s+-\s+sim/);
+    assert.match(result.stdout, /ubuntu-24\.04-desktop\s+Ubuntu Desktop 24\.04 LTS \(XFCE\)\s+ubuntu\s+4 GiB\s+desktop/);
+    assert.doesNotMatch(result.stdout, /claude/i);
+    assert.deepEqual(JSON.parse((await runCli(['vm', 'images', '--json'], { apiBase, configDir, envApiKey: null })).stdout), VM_IMAGES_FOR_VMS);
   });
 });
 

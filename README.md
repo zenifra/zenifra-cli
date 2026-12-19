@@ -37,6 +37,7 @@ zenifra help project env add
 ```bash
 zenifra auth login
 zenifra auth login --profile staging --code 123456
+zenifra auth login --oauth --no-browser --profile vm --org <org-id>
 zenifra auth api-key --key znf_sua_chave
 zenifra auth api-key --profile prod --key znf_sua_chave
 zenifra auth logout
@@ -96,6 +97,9 @@ zenifra storage files download --bucket fotos --key logo.png
 zenifra storage files share --bucket fotos --key logo.png
 zenifra storage keys create --name deploy --buckets fotos --access read_write
 zenifra storage usage
+zenifra vm plans
+zenifra vm images
+zenifra vm create --name minha-vm --plan 2vcpu-4gib --image ubuntu-24.04 --ssh-key-file ~/.ssh/id_ed25519.pub
 zenifra project url --project <project-id>
 zenifra project logs --project <project-id> --instance <instance-id>
 zenifra project runs --project <project-id> --page 1 --limit 20
@@ -170,10 +174,13 @@ zenifra storage usage --month 2026-09
 
 ## Maquinas virtuais
 
-A VM nasce junto com o agente de IA: no console, ao criar o agente, marque "Criar VM para utilizacao com Docker". O CLI nao cria VM; ele lista, mostra e liga/desliga as VMs que ja existem.
+O CLI cria, lista, mostra, liga, desliga e apaga as VMs da organizacao. Se a criacao direta ainda nao estiver liberada para a sua organizacao, a VM nasce junto com o agente de IA: no console, ao criar o agente, marque "Criar VM para utilizacao com Docker".
 
 ```bash
 zenifra vm plans
+zenifra vm images
+zenifra vm create --name minha-vm --plan 2vcpu-4gib --image ubuntu-24.04 --ssh-key-file ~/.ssh/id_ed25519.pub
+zenifra vm create --name desktop --plan 2vcpu-4gib --image ubuntu-24.04-desktop --ssh-key-file ~/.ssh/id_ed25519.pub --storage ephemeral --disk 20
 zenifra vm list
 zenifra vm status --project <project-id>
 zenifra vm stop --project <project-id>
@@ -185,6 +192,11 @@ zenifra vm delete --project <project-id> --yes
 - A VM tem acesso so interno: o agente e os apps da organizacao chegam nela pelas Conexoes, no endereco interno `<nome-da-vm>.<id-da-org>.zenifra.local`. `vm status` mostra esse endereco (`-` ate a primeira Conexao), o disco e o trafego do mes.
 - Apagar, parar ou retomar o agente faz o mesmo com a VM dele.
 - `vm plans` mostra os precos por hora, mes e ano (no anual voce paga 11 meses e leva 12). Nenhum plano inclui disco: o disco e cobrado a parte, inteiro, por GB (de 20 a 1024 GiB).
+- `vm create` usa um plano de `vm plans` e uma imagem de `vm images` (sem `--image`, a imagem marcada como padrao). `create project` nao aceita planos de VM e aponta para `vm create`.
+- Informe ao menos uma chave SSH publica com `--ssh-key "ssh-ed25519 AAAA..."` ou `--ssh-key-file ~/.ssh/id_ed25519.pub` (as duas podem se repetir, ate 10 chaves). So a imagem com Claude Code dispensa a chave, porque tambem entra pelo console no navegador. O CLI recusa arquivo de chave privada antes de enviar qualquer coisa.
+- `--storage` escolhe o disco: `ephemeral` (temporario, apagado ao desligar), `local` (um servidor, o padrao) ou `replicated` (tres copias). `--disk` define o tamanho, inteiro, de 20 a 1024 GiB. `--payment-mode` aceita `hourly` (padrao), `monthly` ou `yearly`.
+- A resposta traz a senha do console uma unica vez: guarde-a em um cofre de senhas. O CLI nao grava a senha em disco e ela nao aparece de novo (para trocar, gere outra no console). `--json` imprime a resposta da API, com a senha.
+- Cada criacao envia uma `Idempotency-Key` gerada pelo CLI. Se a conexao cair no meio do pedido, repita o mesmo comando com a `--idempotency-key` mostrada no erro para nao criar duas VMs.
 - `vm delete` apaga a VM e o disco dela e exige `--yes`.
 - Console no navegador, tela da maquina e reinstalacao ficam no console da Zenifra.
 
@@ -312,10 +324,14 @@ Para executar a copia local deste repositorio, substitua `zenifra` por
 `--api-base http://127.0.0.1:3000/v1`. Enderecos externos exigem HTTPS.
 
 - `--read-only` solicita somente leitura; as permissoes da sua organizacao continuam valendo.
-- `--no-browser` mostra o endereco para abrir manualmente no navegador da mesma maquina.
-- Em um terminal sem navegador, use `--no-browser` e abra o endereco em uma sessao grafica da mesma maquina. O retorno de autenticacao precisa ser concluido nessa maquina.
+- `--no-browser` mostra o endereco para abrir manualmente, sem tentar abrir um navegador.
+- Por SSH ou em um terminal sem navegador, use `--no-browser` e abra o endereco no navegador de qualquer computador. Se o navegador estiver em outro computador, ele vai mostrar erro em `127.0.0.1` depois de voce aprovar: copie o endereco inteiro da barra e cole no terminal, no campo `Endereco de retorno>`. A CLI confere se o endereco e desta tentativa de login (o `state`) antes de aceitar; tambem e possivel colar so o `code`.
+- Se o navegador estiver na mesma maquina, o retorno chega sozinho pela porta local e nao precisa colar nada.
+- Sem terminal interativo (stdin redirecionado, automacoes), nao ha campo para colar: so o retorno local em `127.0.0.1` e aceito.
 - O retorno usa uma porta local temporaria em `127.0.0.1`; nao precisa cadastrar uma porta fixa.
-- O login aguarda ate tres minutos. Use `Ctrl+C` para cancelar.
+- O login aguarda ate tres minutos (dez minutos quando o campo para colar esta ativo). Use `Ctrl+C` para cancelar.
+- Logo apos o login, a CLI escolhe a organizacao: `--org <id>` escolhe direto; com uma organizacao so, ela e escolhida sozinha; com varias, o terminal pergunta. Sem terminal interativo e sem `--org`, o login fica salvo e a CLI lista as organizacoes para voce escolher com `zenifra org set --org <id>`.
+- `--profile <nome>` salva o login nesse perfil sem trocar o perfil ativo (ele so vira ativo se ainda nao houver perfil ativo). Use `--activate` para torna-lo ativo.
 - Os tokens ficam no perfil local privado e sao renovados automaticamente antes de expirar.
 - Nao altere `--api-base` ou `ZENIFRA_API_URL` para reutilizar o token em outra API: crie outro perfil.
 - `ZENIFRA_API_KEY` continua tendo prioridade e gera um aviso quando substitui um perfil OAuth.
@@ -339,6 +355,7 @@ depois de confirmar que o comando terminou.
 - Timeout padrao de cada request HTTP: 5 minutos (`ZENIFRA_HTTP_TIMEOUT_MS=300000`). A variavel permite ajustar esse limite.
 - Store local de perfis: `~/.config/zenifra-cli/profiles.json`
 - Override do diretorio local: `ZENIFRA_CONFIG_DIR=/path/custom`
+- Perfil da execucao sem trocar o perfil ativo: `ZENIFRA_PROFILE=<nome>` ou `--profile <nome>`
 
 Todos os comandos de listagem aceitam `--json`. `zenifra projects` e paginado por padrao com 15 itens por pagina; use `--page <n>` e `--limit <n>` para navegar.
 
@@ -390,8 +407,10 @@ Regras de precedencia:
 
 - `ZENIFRA_API_KEY` sobrescreve a credencial do perfil ativo apenas para a execucao atual
 - `ZENIFRA_API_URL` sobrescreve a API base do perfil ativo apenas para a execucao atual
+- `--profile <name>` em qualquer comando (ou `ZENIFRA_PROFILE=<name>` no ambiente) usa outro perfil so naquela execucao, sem trocar o perfil ativo; `--profile` tem prioridade sobre `ZENIFRA_PROFILE`. Os comandos `profile ...` ignoram as duas opcoes e recebem o nome do perfil como argumento
 - `auth login` e `auth api-key` operam no perfil ativo por padrao
-- `auth login --profile <name>` e `auth api-key --profile <name>` atualizam ou criam outro perfil e o tornam ativo
+- `auth login --profile <name>` e `auth api-key --profile <name>` atualizam ou criam outro perfil sem trocar o perfil ativo, para nao mudar o perfil das automacoes. O perfil so vira ativo se ainda nao houver perfil ativo ou com `--activate`; a CLI avisa qual perfil continua ativo
+- `zenifra profile use <name>` troca o perfil ativo
 - `auth logout` remove somente a autenticacao local; `auth logout --revoke` revoga somente a conexao do perfil OAuth, ou as sessoes do usuario para login por senha
 - `auth logout --revoke` exige um perfil autenticado por login e nao revoga API keys
 

@@ -34,6 +34,7 @@ const OCI_IMAGE_REFERENCE_PATTERN = /^[a-z0-9._-]+\/(?:[a-z0-9._-]+\/)*[a-z0-9._
 const OCI_IMAGE_REFERENCE_MIN_LENGTH = 8;
 const OCI_IMAGE_REFERENCE_MAX_LENGTH = 256;
 const KNOWN_FLAG_NAMES = new Set([
+  'activate',
   'apiBase',
   'access',
   'accessKey',
@@ -62,6 +63,7 @@ const KNOWN_FLAG_NAMES = new Set([
   'cursor',
   'description',
   'direction',
+  'disk',
   'email',
   'exposure',
   'follow',
@@ -95,7 +97,10 @@ const KNOWN_FLAG_NAMES = new Set([
   'run',
   'runId',
   'showValues',
+  'sshKey',
+  'sshKeyFile',
   'status',
+  'storage',
   'tagPattern',
   'timeout',
   'to',
@@ -217,8 +222,8 @@ function usage() {
 
 Usage:
   zenifra help <command>
-  zenifra auth login [--profile <name>] [--api-base <url>] [--code <code>] [--oauth] [--read-only] [--no-browser]
-  zenifra auth api-key --key <znf_key> [--profile <name>] [--api-base <url>]
+  zenifra auth login [--profile <name>] [--activate] [--org <id>] [--api-base <url>] [--code <code>] [--oauth] [--read-only] [--no-browser]
+  zenifra auth api-key --key <znf_key> [--profile <name>] [--activate] [--api-base <url>]
   zenifra auth logout [--profile <name>] [--revoke]
   zenifra profile list [--json]
   zenifra profile show [<name>] [--json]
@@ -266,6 +271,8 @@ Usage:
   zenifra vm restart --project <id> [--json]
   zenifra vm delete --project <id> --yes [--json]
   zenifra vm plans [--json]
+  zenifra vm images [--json]
+  zenifra vm create --name <name> --plan <vm-plan> [--image <id>] [--ssh-key <key>|--ssh-key-file <file>]... [--storage <ephemeral|local|replicated>] [--disk <GiB>] [--payment-mode <hourly|monthly|yearly>] [--description <text>] [--org <id>] [--idempotency-key <key>] [--json]
   zenifra project info --project <id> [--json]
   zenifra project stop --project <id> [--json]
   zenifra project resume --project <id> [--json]
@@ -306,10 +313,14 @@ Usage:
   zenifra deploy --project <id> [--branch <name>] [--commit-sha <sha>] [--json]
   zenifra deploy watch --project <id> --build <id> [--interval <seconds>] [--timeout <seconds>] [--json]
 
+Global options:
+  --profile <name>    Run this command with another profile without changing the active one.
+
 Environment:
   ZENIFRA_API_URL     Override API base URL.
   ZENIFRA_CONFIG_DIR  Override local profile directory.
   ZENIFRA_API_KEY     Use a global organization API key for automation.
+  ZENIFRA_PROFILE     Same as --profile <name> for every command in this shell.
 
 Aliases:
   zenifra armazem ...  Same as "zenifra storage ...".
@@ -321,7 +332,7 @@ Run "zenifra help <command>" or "zenifra <command> --help" for command-specific 
 const HELP_SPECS = [
   {
     command: 'auth',
-    usage: 'zenifra auth\n  zenifra auth login [--profile <name>] [--api-base <url>] [--code <code>] [--oauth] [--read-only] [--no-browser]\n  zenifra auth api-key --key <znf_key> [--profile <name>] [--api-base <url>]\n  zenifra auth logout [--profile <name>] [--revoke]',
+    usage: 'zenifra auth\n  zenifra auth login [--profile <name>] [--activate] [--org <id>] [--api-base <url>] [--code <code>] [--oauth] [--read-only] [--no-browser]\n  zenifra auth api-key --key <znf_key> [--profile <name>] [--activate] [--api-base <url>]\n  zenifra auth logout [--profile <name>] [--revoke]',
     description: 'Gerencia a autenticacao dos perfis locais da CLI.',
     examples: ['zenifra auth', 'zenifra auth login --profile staging', 'zenifra auth api-key --profile prod --key znf_0123456789abcdef01234567_abcd...'],
     output: 'Zenifra CLI - auth',
@@ -329,25 +340,32 @@ const HELP_SPECS = [
   },
   {
     command: 'auth login',
-    usage: 'zenifra auth login [--profile <name>] [--api-base <url>] [--code <code>] [--oauth] [--read-only] [--no-browser]',
+    usage: 'zenifra auth login [--profile <name>] [--activate] [--org <id>] [--api-base <url>] [--code <code>] [--oauth] [--read-only] [--no-browser]',
     description: 'Autentica um usuario Zenifra no perfil ativo ou em um perfil especifico.',
     flags: [
       '--oauth           Entra pelo navegador usando OAuth e PKCE.',
       '--read-only       Solicita somente leitura com --oauth.',
-      '--no-browser      Mostra o endereco sem abrir o navegador com --oauth.',
-      '--profile <name>  Atualiza ou cria o perfil informado e o torna ativo.',
+      '--no-browser      Mostra o endereco sem abrir o navegador com --oauth e aceita colar o endereco de retorno no terminal.',
+      '--profile <name>  Atualiza ou cria o perfil informado sem trocar o perfil ativo (vira ativo so se ainda nao houver um).',
+      '--activate        Torna o perfil informado o perfil ativo.',
+      '--org <id>        Escolhe a organizacao do perfil logo apos o login.',
       '--api-base <url>  Usa uma API diferente da producao.',
       '--code <code>     Informa o codigo de desafio sem prompt interativo.',
     ],
-    examples: ['zenifra auth login', 'zenifra auth login --profile staging --code 123456'],
-    output: 'Login realizado com sucesso.',
-    notes: ['Exige email, senha e, quando habilitado, codigo de desafio.', 'Em um terminal sem navegador, use --oauth --no-browser e abra o endereco em uma sessao grafica da mesma maquina.'],
+    examples: ['zenifra auth login', 'zenifra auth login --profile staging --code 123456', 'zenifra auth login --oauth --no-browser --profile vm --org org_1'],
+    output: 'Login realizado com sucesso.\nOrganizacao ativa: org_1',
+    notes: [
+      'Exige email, senha e, quando habilitado, codigo de desafio.',
+      'Por SSH ou num terminal sem navegador, use --oauth --no-browser: abra o endereco no navegador de qualquer computador. Se o navegador estiver em outro computador, ele vai mostrar erro em 127.0.0.1; copie o endereco inteiro da barra e cole no terminal. Sem terminal interativo, so o retorno local em 127.0.0.1 e aceito.',
+      'Com uma organizacao, ela e escolhida sozinha; com varias, o terminal pergunta. Sem terminal interativo e sem --org, o login e salvo e a CLI lista as organizacoes para escolher com "zenifra org set --org <id>".',
+      'Os comandos usam o perfil ativo. Para usar outro perfil sem troca-lo: --profile <name> em qualquer comando ou ZENIFRA_PROFILE=<name>.',
+    ],
   },
   {
     command: 'auth api-key',
-    usage: 'zenifra auth api-key --key <znf_key> [--profile <name>] [--api-base <url>]',
+    usage: 'zenifra auth api-key --key <znf_key> [--profile <name>] [--activate] [--api-base <url>]',
     description: 'Salva uma API key organizacional no perfil ativo ou em um perfil especifico.',
-    flags: ['--key <znf_key>      API key organizacional.', '--profile <name>  Atualiza ou cria o perfil informado e o torna ativo.', '--api-base <url>   Usa uma API diferente da producao.'],
+    flags: ['--key <znf_key>      API key organizacional.', '--profile <name>  Atualiza ou cria o perfil informado sem trocar o perfil ativo (vira ativo so se ainda nao houver um).', '--activate        Torna o perfil informado o perfil ativo.', '--api-base <url>   Usa uma API diferente da producao.'],
     examples: ['zenifra auth api-key --key znf_0123456789abcdef01234567_abcd...', 'zenifra auth api-key --profile prod --key znf_0123456789abcdef01234567_abcd...'],
     output: 'API key salva com sucesso. Ela sera usada em comandos de automacao.',
     notes: ['API keys ja carregam a organizacao e nao exigem "zenifra org set".'],
@@ -754,18 +772,57 @@ const HELP_SPECS = [
   },
   {
     command: 'vm',
-    usage: 'zenifra vm\n  zenifra vm list [--page <n>] [--limit <n>] [--json]\n  zenifra vm status|start|stop|restart --project <id> [--json]\n  zenifra vm delete --project <id> --yes [--json]\n  zenifra vm plans [--json]',
-    description: 'Gerencia as maquinas virtuais da organizacao. A VM nasce junto com o agente de IA: no console, ao criar o agente, marque "Criar VM para utilizacao com Docker".',
-    examples: ['zenifra vm plans', 'zenifra vm list', 'zenifra vm status --project proj_1'],
+    usage: 'zenifra vm\n  zenifra vm plans [--json]\n  zenifra vm images [--json]\n  zenifra vm create --name <name> --plan <vm-plan> [--image <id>] [--ssh-key-file <file>] [--json]\n  zenifra vm list [--page <n>] [--limit <n>] [--json]\n  zenifra vm status|start|stop|restart --project <id> [--json]\n  zenifra vm delete --project <id> --yes [--json]',
+    description: 'Gerencia as maquinas virtuais da organizacao: cria, lista, mostra, liga, desliga e apaga.',
+    examples: ['zenifra vm plans', 'zenifra vm images', 'zenifra vm create --name minha-vm --plan 2vcpu-4gib --image ubuntu-24.04 --ssh-key-file ~/.ssh/id_ed25519.pub', 'zenifra vm list', 'zenifra vm status --project proj_1'],
     output: 'Zenifra CLI - vm',
-    notes: ['A VM tem acesso so interno: o agente e os apps da organizacao chegam nela pelas Conexoes, pelo endereco interno.', 'Apagar, parar ou retomar o agente faz o mesmo com a VM dele.', 'Console no navegador, tela da maquina e reinstalacao ficam no console.'],
+    notes: [
+      'Se a criacao direta ainda nao estiver liberada para a organizacao, a VM nasce junto com o agente de IA: no console, ao criar o agente, marque "Criar VM para utilizacao com Docker".',
+      'A VM tem acesso so interno: o agente e os apps da organizacao chegam nela pelas Conexoes, pelo endereco interno.',
+      'Apagar, parar ou retomar o agente faz o mesmo com a VM dele.',
+      'Console no navegador, tela da maquina e reinstalacao ficam no console.',
+    ],
   },
   {
     command: 'vm create',
-    usage: 'zenifra vm create',
-    description: 'Nao cria VM pelo CLI: a VM nasce junto com o agente de IA. No console, ao criar o agente, marque "Criar VM para utilizacao com Docker".',
-    examples: ['zenifra vm list'],
-    output: 'A VM nasce junto com o agente de IA: no console, crie o agente e marque "Criar VM para utilizacao com Docker".',
+    usage: 'zenifra vm create --name <name> --plan <vm-plan> [--image <id>] [--ssh-key <key>|--ssh-key-file <file>]... [--storage <ephemeral|local|replicated>] [--disk <GiB>] [--payment-mode <hourly|monthly|yearly>] [--description <text>] [--org <id>] [--idempotency-key <key>] [--json]',
+    description: 'Cria uma maquina virtual na organizacao ativa.',
+    flags: [
+      '--name <name>              Nome da VM: ate 32 letras minusculas, numeros e hifens.',
+      '--plan <vm-plan>           Plano de VM (veja "zenifra vm plans"), ex.: 2vcpu-4gib.',
+      '--image <id>               Imagem (veja "zenifra vm images"). Padrao: a imagem marcada como padrao.',
+      '--ssh-key <key>            Chave SSH publica (ssh-ed25519 AAAA...). Pode repetir.',
+      '--ssh-key-file <file>      Arquivo .pub com uma ou mais chaves publicas. Pode repetir.',
+      '--storage <kind>           Disco: ephemeral (temporario, apagado ao desligar), local (um servidor) ou replicated (tres copias). Padrao: local.',
+      '--disk <GiB>               Tamanho do disco, inteiro, de 20 a 1024 GiB. Padrao: o tamanho padrao do plano.',
+      '--payment-mode <mode>      hourly, monthly ou yearly. Padrao: hourly.',
+      '--description <text>       Descricao da VM.',
+      '--org <id>                 Usa uma organizacao especifica com sessao de usuario.',
+      '--idempotency-key <key>    Chave para repetir o pedido sem criar outra VM. Padrao: gerada pelo CLI.',
+      '--json                     Imprime a resposta da API em JSON, com a senha do console.',
+    ],
+    examples: [
+      'zenifra vm create --name minha-vm --plan 2vcpu-4gib --image ubuntu-24.04 --ssh-key-file ~/.ssh/id_ed25519.pub',
+      'zenifra vm create --name desktop --plan 2vcpu-4gib --image ubuntu-24.04-desktop --ssh-key-file ~/.ssh/id_ed25519.pub --storage ephemeral --disk 20',
+    ],
+    output: 'VM criada: proj_1 (minha-vm), status creating.\nPlano: 2vcpu-4gib | Imagem: ubuntu-24.04 | Pagamento: hourly\nUsuario: ubuntu\n\nSenha do console: ****************\nATENCAO: esta senha aparece somente agora. Guarde-a agora em um cofre de senhas: o CLI nao a grava em lugar nenhum e ela nao sera mostrada de novo (para trocar, gere outra no console).',
+    notes: [
+      'A senha do console aparece uma unica vez, nesta resposta. O CLI nao grava a senha nem a chave em disco.',
+      'Pelo menos uma chave SSH publica e obrigatoria.',
+      'O Claude Code nao e criado aqui: ele fica em Agentes (console: Agentes > Criar agente > Claude Code).',
+      'Se a conexao cair no meio do pedido, repita o mesmo comando com a --idempotency-key mostrada no erro para nao criar duas VMs.',
+      'Se a criacao direta ainda nao estiver liberada para a organizacao, a VM nasce junto com o agente de IA no console.',
+      'Nenhum plano inclui disco: o disco e cobrado a parte, inteiro, por GB.',
+    ],
+  },
+  {
+    command: 'vm images',
+    usage: 'zenifra vm images [--json]',
+    description: 'Lista as imagens de sistema disponiveis para criar uma VM. Nao exige login.',
+    flags: ['--json  Imprime a resposta em JSON.'],
+    examples: ['zenifra vm images', 'zenifra vm images --json'],
+    output: 'Imagem                    Sistema                         Usuario  Memoria minima  Inclui               Padrao\n------------------------  ------------------------------  -------  --------------  -------------------  ------\nubuntu-24.04              Ubuntu 24.04 LTS                ubuntu   -               -                    sim\nubuntu-24.04-desktop      Ubuntu Desktop 24.04 LTS (XFCE) ubuntu   4 GiB           desktop',
+    jsonOutput: '[{"id":"ubuntu-24.04","name":"Ubuntu","version":"24.04 LTS","default_user":"ubuntu","default":true}]',
   },
   {
     command: 'vm list',
@@ -1374,6 +1431,9 @@ function isNamespaceCommand(command) {
 }
 
 
+// Flags that may be given more than once; they always arrive as an array.
+const REPEATABLE_FLAG_NAMES = new Set(['sshKey', 'sshKeyFile']);
+
 function parseArgs(argv) {
   const positional = [];
   const flags = {};
@@ -1390,19 +1450,24 @@ function parseArgs(argv) {
     const inlineValue = argumentValueSeparator === -1 ? undefined : arg.slice(argumentValueSeparator + 1);
     const key = rawKey.replace(/-([a-z])/g, (_, value) => value.toUpperCase());
 
+    let value;
     if (inlineValue !== undefined) {
-      flags[key] = inlineValue;
-      continue;
+      value = inlineValue;
+    } else {
+      const next = argv[index + 1];
+      if (!next || next.startsWith('--')) {
+        value = true;
+      } else {
+        value = next;
+        index += 1;
+      }
     }
 
-    const next = argv[index + 1];
-    if (!next || next.startsWith('--')) {
-      flags[key] = true;
+    if (REPEATABLE_FLAG_NAMES.has(key)) {
+      flags[key] = [...(flags[key] || []), value];
       continue;
     }
-
-    flags[key] = next;
-    index += 1;
+    flags[key] = value;
   }
 
   return { positional, flags };
@@ -2117,7 +2182,16 @@ function missingPermissionMessage(payload, credential) {
 }
 
 const PUBLIC_ERROR_CODE_MESSAGES = {
-  VM_CREATION_AGENT_ONLY: 'A VM nasce junto com o agente de IA: no console, crie o agente e marque "Criar VM para utilizacao com Docker".',
+  VM_CREATION_AGENT_ONLY: 'A criacao direta de VM ainda nao esta liberada para esta organizacao: a VM nasce junto com o agente de IA. No console, crie o agente e marque "Criar VM para utilizacao com Docker".',
+  VM_ORGANIZATION_NOT_VERIFIED: 'Conclua a verificacao do cadastro da organizacao no console para criar maquinas virtuais.',
+  VM_LIMIT_REACHED: 'A organizacao atingiu o limite de maquinas virtuais. Apague uma VM que nao usa mais ou fale com o suporte.',
+  VM_IMAGE_NOT_AVAILABLE: 'Imagem de VM indisponivel. Veja as imagens com "zenifra vm images".',
+  VM_IMAGE_PLAN_TOO_SMALL: 'Esta imagem precisa de um plano com mais memoria. Veja "zenifra vm images" e "zenifra vm plans".',
+  VM_DISK_SIZE_INVALID: 'Escolha um disco inteiro entre 20 e 1024 GiB; o disco so pode crescer.',
+  VM_SSH_KEY_INVALID: 'Informe ao menos uma chave SSH publica valida (ssh-ed25519, ssh-rsa com 2048 bits ou mais, ou ecdsa-sha2-nistp256/384/521), por exemplo --ssh-key-file ~/.ssh/id_ed25519.pub.',
+  VM_NAME_INVALID: 'Use ate 32 letras minusculas, numeros e hifens simples no nome da VM (ex.: minha-vm).',
+  VM_CAPACITY_UNAVAILABLE: 'Nao ha capacidade disponivel para este plano agora. Tente outro plano ou tente de novo mais tarde.',
+  IDEMPOTENCY_KEY_CONFLICT: 'Esta --idempotency-key ja foi usada com outro pedido. Use outra chave ou omita a opcao.',
   PROJECT_STATE_CONFLICT: 'Esta acao nao esta disponivel no estado atual do projeto.',
   PROJECT_OPERATION_IN_PROGRESS: 'Outra operacao esta em andamento neste projeto. Tente novamente em instantes.',
   ORGANIZATION_BILLING_BLOCKED: 'A organizacao tem pagamentos pendentes. Regularize para aumentar o uso.',
@@ -2996,10 +3070,10 @@ async function resolveOrgId(session, flags, { interactive = true } = {}) {
     process.stdout.write(`  ${index + 1}. ${org.name || org.organization?.name || idOf(org)} (${idOf(org)})\n`);
   });
 
-  const answer = await prompt('Numero da organizacao');
+  const answer = await prompt('Numero da organizacao').catch(() => '');
   const selected = organizations[Number(answer) - 1];
   if (!selected) {
-    throw new CliError('Organizacao invalida.');
+    throw new CliError(`${answer ? 'Organizacao invalida.' : 'Nenhuma organizacao escolhida.'} Escolha uma com "zenifra org set --org <id>"${profileFlagHint(session)} ou use --org <id> no comando:\n${formatOrganizationList(organizations)}`);
   }
 
   session.selectedOrganizationId = idOf(selected);
@@ -3007,33 +3081,163 @@ async function resolveOrgId(session, flags, { interactive = true } = {}) {
   return session.selectedOrganizationId;
 }
 
+function organizationNameOf(org) {
+  return org?.name || org?.organization?.name || '';
+}
+
+function formatOrganizationList(organizations) {
+  return organizations.map((org) => `  ${idOf(org)}${organizationNameOf(org) ? `  ${organizationNameOf(org)}` : ''}`).join('\n');
+}
+
+// Commands that act on a profile other than the active one need --profile to reach it.
+function profileFlagHint(session) {
+  const name = getProfileName(session);
+  return name && name !== getStore(session).activeProfile ? ` --profile ${name}` : '';
+}
+
+async function saveLoginOrganization(target, orgId) {
+  target.selectedOrganizationId = orgId;
+  await persistSession(target);
+  process.stdout.write(`Organizacao ativa: ${orgId}\n`);
+}
+
+/**
+ * Picks the organization right after a login, without ever failing the login itself: --org wins (checked against the
+ * user's organizations), a single organization is chosen alone, several ask in a terminal and, without one, the session
+ * stays saved with the list and the command to choose.
+ */
+async function chooseOrganizationAfterLogin(target, flags) {
+  const requested = flags.org && flags.org !== true ? String(flags.org) : undefined;
+  if (!requested && target.selectedOrganizationId) return;
+  if (process.env.ZENIFRA_API_KEY) {
+    if (requested) await saveLoginOrganization(target, requested);
+    return;
+  }
+  const chooseLater = `"zenifra org set --org <id>"${profileFlagHint(target)}`;
+  let organizations;
+  try {
+    organizations = await getOrganizations(target, flags);
+  } catch (error) {
+    if (requested) return saveLoginOrganization(target, requested);
+    process.stderr.write(`Login salvo, mas nao foi possivel listar as organizacoes: ${error.message}\nRode "zenifra orgs" e escolha com ${chooseLater}.\n`);
+    return;
+  }
+  if (requested) {
+    if (!organizations.some((org) => idOf(org) === requested)) {
+      throw new CliError(`Login salvo, mas a organizacao ${requested} nao esta disponivel para este usuario. Escolha uma com ${chooseLater}:\n${formatOrganizationList(organizations)}`);
+    }
+    return saveLoginOrganization(target, requested);
+  }
+  if (organizations.length === 0) {
+    process.stderr.write('Login salvo, mas este usuario ainda nao participa de nenhuma organizacao. Crie ou aceite um convite no console.\n');
+    return;
+  }
+  if (organizations.length === 1) return saveLoginOrganization(target, idOf(organizations[0]));
+  if (!process.stdin.isTTY) {
+    process.stderr.write(`Login salvo. Este usuario tem ${organizations.length} organizacoes e nenhuma foi escolhida (terminal sem interacao). Escolha uma com ${chooseLater} ou passe --org <id> no login:\n${formatOrganizationList(organizations)}\n`);
+    return;
+  }
+  process.stdout.write('Selecione a organizacao ativa:\n');
+  organizations.forEach((org, index) => {
+    process.stdout.write(`  ${index + 1}. ${organizationNameOf(org) || idOf(org)} (${idOf(org)})\n`);
+  });
+  const answer = await prompt('Numero da organizacao').catch(() => '');
+  const selected = organizations[Number(answer) - 1];
+  if (!selected) {
+    process.stderr.write(`Organizacao nao escolhida. O login foi salvo; escolha depois com ${chooseLater}.\n`);
+    return;
+  }
+  return saveLoginOrganization(target, idOf(selected));
+}
+
+/** auth login and auth api-key only switch the active profile when there is none yet, or with --activate. */
+function loginActivatesProfile(session, flags) {
+  const store = getStore(session);
+  const targetName = flags.profile ? normalizeProfileName(flags.profile) : getProfileName(session) || DEFAULT_PROFILE_NAME;
+  return flags.activate === true || !store.activeProfile || !store.profiles[store.activeProfile] || store.activeProfile === targetName;
+}
+
+function reportInactiveLoginProfile(session, target) {
+  const name = getProfileName(target);
+  const active = getStore(session).activeProfile;
+  if (!name || !active || name === active) return;
+  process.stdout.write(`Perfil "${name}" salvo. O perfil ativo continua "${active}" (usado pelos comandos sem --profile). Para usar "${name}": --profile ${name}, ZENIFRA_PROFILE=${name} ou "zenifra profile use ${name}".\n`);
+}
+
+/**
+ * With --no-browser in a terminal, the person may open the address on another computer: the browser then fails on
+ * 127.0.0.1 and the address it shows is pasted here. The local listener keeps working; the first valid answer wins.
+ */
+function startPastedCallbackReader(submitCallback, onCancel) {
+  process.stdout.write('\nSe o navegador estiver em outro computador, ele vai mostrar erro em 127.0.0.1; copie o endereco inteiro da barra e cole aqui.\n');
+  const reader = readline.createInterface({ input: process.stdin, output: process.stdout });
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    reader.close();
+  };
+  reader.on('SIGINT', () => { close(); onCancel(); });
+  reader.on('close', () => { closed = true; });
+  reader.on('line', (line) => {
+    if (!line.trim()) { reader.prompt(); return; }
+    const result = submitCallback(line);
+    if (result.accepted) {
+      process.stdout.write('Retorno recebido. Concluindo o login...\n');
+      close();
+      return;
+    }
+    process.stderr.write(`${result.message}\n`);
+    reader.prompt();
+  });
+  reader.setPrompt('Endereco de retorno> ');
+  reader.prompt();
+  return { close };
+}
+
+const OAUTH_PASTE_TIMEOUT_MS = 600_000;
+
 async function handleOAuthLogin(session, flags) {
   if (['email', 'password', 'code', 'totp', 'challengeToken', 'key'].some(key => flags[key])) {
     throw new CliError('Use --oauth sem senha, codigo ou API key.');
   }
-  const target = ensureProfile(session, flags.profile, { activate: true });
+  const target = ensureProfile(session, flags.profile, { activate: loginActivatesProfile(session, flags) });
   const base = apiBaseUrl(target, flags);
   const controller = new AbortController();
   const cancel = () => controller.abort();
+  // Pasting is offered only to a person at a terminal; without one (pipes, automations) only the listener runs.
+  const pasteEnabled = Boolean(flags.noBrowser) && Boolean(process.stdin.isTTY);
+  let pasteReader;
   process.once('SIGINT', cancel); process.once('SIGTERM', cancel);
   try {
     const login = await oauthLogin(base, { readOnly: Boolean(flags.readOnly), signal: controller.signal,
-      onAuthorize: async url => {
+      ...(pasteEnabled ? { timeoutMs: OAUTH_PASTE_TIMEOUT_MS } : {}),
+      onAuthorize: async (url, { submitCallback } = {}) => {
         process.stdout.write(`Abra este endereco no navegador para entrar:\n${url}\n`);
         if (!flags.noBrowser) {
           const opened = await openBrowser(url);
           if (!opened) process.stderr.write('Nao foi possivel abrir o navegador. Abra o endereco acima manualmente.\n');
         }
+        if (pasteEnabled && submitCallback) pasteReader = startPastedCallbackReader(submitCallback, cancel);
       },
     });
+    pasteReader?.close();
     if (controller.signal.aborted) throw new CliError('Login OAuth cancelado.');
     Object.assign(target, login, { apiBaseUrl: base, selectedOrganizationId: undefined, updatedAt: new Date().toISOString() });
     await persistSession(target, { signal: controller.signal });
     if (controller.signal.aborted) throw new CliError('Login OAuth cancelado.');
-    Object.assign(session, buildSession(target.__store));
     process.stdout.write('Login OAuth realizado com sucesso.\n');
     if (process.env.ZENIFRA_API_KEY) process.stderr.write('Aviso: ZENIFRA_API_KEY tem prioridade sobre este perfil OAuth nos comandos.\n');
-  } finally { process.removeListener('SIGINT', cancel); process.removeListener('SIGTERM', cancel); }
+  } finally {
+    pasteReader?.close();
+    process.removeListener('SIGINT', cancel); process.removeListener('SIGTERM', cancel);
+  }
+  try {
+    await chooseOrganizationAfterLogin(target, flags);
+  } finally {
+    Object.assign(session, buildSession(target.__store));
+    reportInactiveLoginProfile(session, target);
+  }
 }
 
 async function prepareOAuthCredential(session, flags) {
@@ -3056,7 +3260,7 @@ async function prepareOAuthCredential(session, flags) {
 async function handleLogin(session, flags) {
   if (flags.oauth) return handleOAuthLogin(session, flags);
   if (flags.readOnly || flags.noBrowser) throw new CliError('--read-only e --no-browser exigem --oauth.');
-  const targetSession = ensureProfile(session, flags.profile, { activate: Boolean(flags.profile) || !getProfileName(session) });
+  const targetSession = ensureProfile(session, flags.profile, { activate: loginActivatesProfile(session, flags) });
   const email = String(flags.email || await prompt('Email'));
   const password = String(flags.password || await promptHidden('Senha'));
 
@@ -3111,10 +3315,14 @@ async function handleLogin(session, flags) {
     updatedAt: new Date().toISOString(),
   };
 
-  nextSession.__store.activeProfile = nextSession.__profileName;
   await persistSession(nextSession);
-  Object.assign(session, buildSession(nextSession.__store));
   process.stdout.write('Login realizado com sucesso.\n');
+  try {
+    await chooseOrganizationAfterLogin(nextSession, flags);
+  } finally {
+    Object.assign(session, buildSession(nextSession.__store));
+    reportInactiveLoginProfile(session, nextSession);
+  }
 }
 
 async function handleApiKeyLogin(session, flags) {
@@ -3124,7 +3332,7 @@ async function handleApiKeyLogin(session, flags) {
     throw new CliError('API key invalida. As API keys globais da Zenifra comecam com "znf_".');
   }
 
-  const targetSession = ensureProfile(session, flags.profile, { activate: Boolean(flags.profile) || !getProfileName(session) });
+  const targetSession = ensureProfile(session, flags.profile, { activate: loginActivatesProfile(session, flags) });
   const nextSession = {
     ...targetSession,
     accessToken: undefined,
@@ -3135,10 +3343,10 @@ async function handleApiKeyLogin(session, flags) {
     updatedAt: new Date().toISOString(),
   };
 
-  nextSession.__store.activeProfile = nextSession.__profileName;
   await persistSession(nextSession);
   Object.assign(session, buildSession(nextSession.__store));
   process.stdout.write('API key salva com sucesso. Ela sera usada em comandos de automacao.\n');
+  reportInactiveLoginProfile(session, nextSession);
 }
 
 async function handleLogout(session, flags) {
@@ -3994,6 +4202,189 @@ async function handleVmPlans(session, flags) {
     { label: 'Ano', value: (item) => formatBrlFromCents(item.prices?.yearly) },
   ]);
   process.stdout.write('\nNenhum plano inclui disco: o disco e cobrado a parte, inteiro, por GB (de 20 a 1024 GiB).\n');
+}
+
+async function fetchVmCatalog(session, flags, path) {
+  try {
+    return asArray(unwrapData(await request(session, flags, 'GET', path, { tokenRequired: false })));
+  } catch (error) {
+    // An older API without the catalog: the creation still validates everything.
+    if (error?.httpStatus === 404) return null;
+    throw error;
+  }
+}
+
+// Claude Code is created only under Agents (console: Agentes > Criar agente), never as a plain VM.
+const CLAUDE_CODE_IN_AGENTS_MESSAGE = 'O Claude Code e criado em Agentes, nao como maquina virtual: no console, abra Agentes > Criar agente e escolha Claude Code.';
+
+function isAgentOnlyVmImage(image) {
+  return Boolean(image?.claude_code);
+}
+
+function vmImageExtras(image) {
+  return [image.desktop ? 'desktop' : '', image.docker ? 'Docker' : ''].filter(Boolean).join(', ');
+}
+
+async function handleVmImages(session, flags) {
+  const images = ((await fetchVmCatalog(session, flags, '/project/vm/images')) ?? []).filter((item) => !isAgentOnlyVmImage(item));
+  if (flags.json) return printJson(images);
+  printTable(images, [
+    { label: 'Imagem', value: (item) => item.id },
+    { label: 'Sistema', value: (item) => [item.name, item.version].filter(Boolean).join(' ') || '-' },
+    { label: 'Usuario', value: (item) => item.default_user ?? '-' },
+    { label: 'Memoria minima', value: (item) => vmUnit(item.min_memory_gib, ' GiB') },
+    { label: 'Inclui', value: (item) => vmImageExtras(item) || '-' },
+    { label: 'Padrao', value: (item) => (item.default ? 'sim' : '') },
+  ]);
+}
+
+const VM_STORAGE_VALUES = new Set(['ephemeral', 'local', 'replicated']);
+const VM_PAYMENT_MODES = new Set(['hourly', 'monthly', 'yearly']);
+const VM_NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const VM_MAX_SSH_KEYS = 10;
+
+function expandHomePath(path) {
+  return path === '~' || path.startsWith('~/') ? join(homedir(), path.slice(1)) : path;
+}
+
+function flagValues(value) {
+  return (Array.isArray(value) ? value : value === undefined ? [] : [value]);
+}
+
+// Public keys only: a private key is refused before anything leaves this computer, and keys are never printed.
+async function readVmSshKeys(flags) {
+  const keys = [];
+  for (const value of flagValues(flags.sshKey)) {
+    if (value === true || !String(value).trim()) throw new CliError('Informe a chave publica em --ssh-key "<ssh-ed25519 AAAA... comentario>".');
+    keys.push(String(value).trim());
+  }
+  for (const value of flagValues(flags.sshKeyFile)) {
+    if (value === true || !String(value).trim()) throw new CliError('Informe o arquivo em --ssh-key-file <arquivo.pub>.');
+    const path = expandHomePath(String(value));
+    let content;
+    try {
+      content = await readFile(path, 'utf8');
+    } catch (error) {
+      throw new CliError(`Nao foi possivel ler a chave SSH em ${path}: ${error.code === 'ENOENT' ? 'arquivo nao encontrado' : error.message}.`);
+    }
+    if (/PRIVATE KEY/.test(content)) {
+      throw new CliError(`${path} parece uma chave privada. Use a chave publica (o arquivo .pub, ex.: ~/.ssh/id_ed25519.pub); a chave privada nunca deve sair do seu computador.`);
+    }
+    const lines = content.split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith('#'));
+    if (lines.length === 0) throw new CliError(`${path} nao tem nenhuma chave SSH publica.`);
+    keys.push(...lines);
+  }
+  for (const key of keys) {
+    if (/PRIVATE KEY/.test(key)) throw new CliError('Isto parece uma chave privada. Use a chave publica (ssh-ed25519 AAAA...); a chave privada nunca deve sair do seu computador.');
+  }
+  const unique = [...new Set(keys)];
+  if (unique.length > VM_MAX_SSH_KEYS) throw new CliError(`Informe no maximo ${VM_MAX_SSH_KEYS} chaves SSH publicas.`);
+  return unique;
+}
+
+function vmCreateUsageError(message) {
+  return new CliError(`${message} Veja "zenifra vm create --help".`);
+}
+
+async function handleVmCreate(session, flags) {
+  if (!flags.name && !flags.plan) {
+    printCommandHelpAndFail('vm create');
+    return;
+  }
+  const name = flags.name === true || flags.name === undefined ? '' : String(flags.name).trim();
+  if (!name) throw vmCreateUsageError('Informe o nome da VM com --name <nome>.');
+  if (name.length > 32 || !VM_NAME_PATTERN.test(name)) throw new CliError(PUBLIC_ERROR_CODE_MESSAGES.VM_NAME_INVALID);
+  const planId = flags.plan === true || flags.plan === undefined ? '' : String(flags.plan).trim().toLowerCase();
+  if (!planId) throw vmCreateUsageError('Informe o plano da VM com --plan <plano> (veja "zenifra vm plans").');
+  const paymentMode = flags.paymentMode === undefined ? 'hourly' : String(flags.paymentMode).trim().toLowerCase();
+  if (!VM_PAYMENT_MODES.has(paymentMode)) {
+    throw new CliError(`Modo de pagamento invalido: "${flags.paymentMode}". Valores aceitos: hourly, monthly ou yearly.`);
+  }
+  const storage = flags.storage === undefined ? undefined : String(flags.storage).trim().toLowerCase();
+  if (storage !== undefined && !VM_STORAGE_VALUES.has(storage)) {
+    throw new CliError(`Disco invalido em --storage: "${flags.storage}". Valores aceitos: ephemeral (temporario, apagado ao desligar), local (um servidor) ou replicated (tres copias).`);
+  }
+  let diskGib;
+  if (flags.disk !== undefined) {
+    diskGib = Number(flags.disk);
+    if (!Number.isInteger(diskGib) || diskGib <= 0) throw new CliError(PUBLIC_ERROR_CODE_MESSAGES.VM_DISK_SIZE_INVALID);
+  }
+  const description = flags.description === undefined || flags.description === true ? undefined : String(flags.description);
+  const idempotencyKey = validateIdempotencyKey(flags.idempotencyKey === undefined ? randomUUID() : flags.idempotencyKey);
+  const sshPublicKeys = await readVmSshKeys(flags);
+
+  const [plans, images] = await Promise.all([
+    fetchVmCatalog(session, flags, '/project/vm/plans'),
+    fetchVmCatalog(session, flags, '/project/vm/images'),
+  ]);
+  const plan = plans?.find((item) => item.plan === planId);
+  if (plans && !plan) {
+    throw new CliError(`Plano de VM invalido: "${flags.plan}". Planos de VM: ${plans.map((item) => item.plan).join(', ')}. Veja os precos com "zenifra vm plans".`);
+  }
+  const imageId = flags.image === undefined || flags.image === true
+    ? images?.find((item) => item.default)?.id
+    : String(flags.image).trim();
+  if (!imageId) throw vmCreateUsageError('Informe a imagem com --image <imagem> (veja "zenifra vm images").');
+  const image = images?.find((item) => item.id === imageId);
+  if (isAgentOnlyVmImage(image)) throw new CliError(CLAUDE_CODE_IN_AGENTS_MESSAGE);
+  if (images && !image) {
+    const available = images.filter((item) => !isAgentOnlyVmImage(item)).map((item) => item.id);
+    throw new CliError(`Imagem de VM invalida: "${imageId}". Imagens: ${available.join(', ')}. Veja "zenifra vm images".`);
+  }
+  const planMemory = plan?.permissions?.memory_gib;
+  if (image?.min_memory_gib && Number.isFinite(planMemory) && planMemory < image.min_memory_gib) {
+    throw new CliError(`A imagem ${imageId} precisa de um plano com pelo menos ${image.min_memory_gib} GiB de memoria; ${planId} tem ${planMemory} GiB. Veja "zenifra vm plans".`);
+  }
+  if (diskGib !== undefined && plan?.disk && (diskGib < plan.disk.min_gib || diskGib > plan.disk.max_gib)) {
+    throw new CliError(`Escolha um disco inteiro entre ${plan.disk.min_gib} e ${plan.disk.max_gib} GiB para o plano ${planId}.`);
+  }
+  if (sshPublicKeys.length === 0) {
+    throw new CliError('Informe ao menos uma chave SSH publica para entrar na VM: --ssh-key-file ~/.ssh/id_ed25519.pub ou --ssh-key "ssh-ed25519 AAAA...". Para criar uma: ssh-keygen -t ed25519.');
+  }
+
+  const orgId = await resolveOrgId(session, flags);
+  const vm = {
+    image: imageId,
+    ssh_public_keys: sshPublicKeys,
+    ...(storage ? { storage } : {}),
+    ...(diskGib !== undefined ? { disk_gib: diskGib } : {}),
+  };
+  let payload;
+  try {
+    payload = await request(session, flags, 'POST', '/project', {
+      orgId,
+      headers: { 'Idempotency-Key': idempotencyKey },
+      body: {
+        name,
+        ...(description ? { description } : {}),
+        plan: planId,
+        payment_mode: paymentMode,
+        config: { type_project: 'vm', vm },
+      },
+    });
+  } catch (error) {
+    if (error instanceof CliError && error.httpStatus === undefined) {
+      throw new CliError(`${error.message} Se a VM chegou a ser criada, repita o mesmo comando com --idempotency-key ${idempotencyKey} para nao criar outra.`);
+    }
+    throw error;
+  }
+
+  // The console password exists only in this answer: it is printed once and never written anywhere by the CLI.
+  if (flags.json) return printJson(payload);
+  const data = unwrapData(payload) ?? {};
+  const projectId = data.project_id ?? data.id ?? '-';
+  process.stdout.write(`VM criada: ${projectId} (${name}), status ${data.status ?? 'creating'}.\n`);
+  process.stdout.write(`Plano: ${planId} | Imagem: ${imageId} | Pagamento: ${paymentMode}${diskGib ? ` | Disco: ${diskGib} GiB` : ''}${storage ? ` (${storage})` : ''}\n`);
+  if (image?.default_user) process.stdout.write(`Usuario: ${image.default_user}\n`);
+  const consolePassword = data.vm?.console_password;
+  if (consolePassword) {
+    process.stdout.write(`\nSenha do console: ${consolePassword}\n`);
+    process.stdout.write('ATENCAO: esta senha aparece somente agora. Guarde-a agora em um cofre de senhas: o CLI nao a grava em lugar nenhum e ela nao sera mostrada de novo (para trocar, gere outra no console).\n');
+  } else {
+    process.stdout.write('\nA senha do console nao aparece de novo neste pedido repetido. Se precisar, gere outra no console.\n');
+  }
+  if (data.vm?.ssh_host_public_key) process.stdout.write(`Chave publica SSH da VM (confira no primeiro acesso): ${data.vm.ssh_host_public_key}\n`);
+  process.stdout.write(`\nAcompanhe com: zenifra vm status --project ${projectId}\n`);
 }
 
 async function requireVmProject(session, flags, commandKey) {
@@ -5064,7 +5455,16 @@ async function runProjectCreateWizard(session, flags) {
   return payload;
 }
 
+// VM plans look like "<n>vcpu-<n>gib" (see "zenifra vm plans"); a VM has its own command.
+const VM_PLAN_PATTERN = /^\d+vcpu-\d+gib$/;
+
+function rejectVmPlanInProjectCreate(plan) {
+  if (!VM_PLAN_PATTERN.test(String(plan ?? '').trim().toLowerCase())) return;
+  throw new CliError(`"${plan}" e um plano de maquina virtual. Crie a VM com "zenifra vm create --name <nome> --plan ${String(plan).trim().toLowerCase()} --image <imagem> --ssh-key-file ~/.ssh/id_ed25519.pub". Veja "zenifra vm plans" e "zenifra vm images".`);
+}
+
 async function handleProjectCreate(session, flags) {
+  if (flags.plan && flags.plan !== true) rejectVmPlanInProjectCreate(flags.plan);
   const orgId = await resolveOrgId(session, flags);
   const wizardPayload = hasWizardCreateInput(flags) ? await runProjectCreateWizard(session, flags) : null;
 
@@ -5076,6 +5476,7 @@ async function handleProjectCreate(session, flags) {
   const name = wizardPayload?.name || flags.name || await prompt('Nome do projeto');
   const description = wizardPayload?.description || flags.description;
   const plan = wizardPayload?.plan || flags.plan || await prompt('Plano');
+  rejectVmPlanInProjectCreate(plan);
   const config = wizardPayload?.config || await parseConfig(flags.config || await prompt('Config JSON ou @arquivo'));
   if (Array.isArray(config?.custom_domains)) {
     config.custom_domains = normalizeCustomDomains(config.custom_domains, { primaryDomain: config.domain });
@@ -7020,6 +7421,32 @@ async function handleDeployWatch(session, flags) {
   })
 }
 
+const PROFILE_TARGET_COMMANDS = new Set(['auth', 'login', 'logout']);
+
+/**
+ * --profile <name> (or ZENIFRA_PROFILE) runs a single command with that profile without touching the active one, so
+ * automations that rely on the active profile keep working. auth commands read it as the profile to authenticate;
+ * "profile ..." commands manage profiles by name and ignore it.
+ */
+function selectExecutionProfile(session, flags, command) {
+  if (command === 'profile' || command === 'help' || flags.help) return session;
+  const fromEnv = process.env.ZENIFRA_PROFILE ? String(process.env.ZENIFRA_PROFILE) : undefined;
+  if (flags.profile === true) throw new CliError('Informe o nome do perfil: --profile <nome>.');
+  if (PROFILE_TARGET_COMMANDS.has(command)) {
+    if (!flags.profile && fromEnv) flags.profile = fromEnv;
+    return session;
+  }
+  const requested = flags.profile || fromEnv;
+  if (!requested) return session;
+  const name = normalizeProfileName(requested);
+  const store = getStore(session);
+  if (!store.profiles[name]) {
+    const source = flags.profile ? '--profile' : 'ZENIFRA_PROFILE';
+    throw new CliError(`Perfil nao encontrado: ${name} (${source}). Veja os perfis com "zenifra profile list" ou crie com "zenifra auth login --profile ${name}".`);
+  }
+  return buildProfileSession(store, name);
+}
+
 async function main() {
   const parsed = parseArgs(process.argv.slice(2));
   const { flags } = parsed;
@@ -7029,7 +7456,7 @@ async function main() {
   }
   validateKnownFlags(flags);
   const [command, subcommand] = positional;
-  const session = await readSession();
+  const session = selectExecutionProfile(await readSession(), flags, command);
   try {
     if (isRemovedProjectsCreate(positional)) {
       throw new CliError(removedProjectsCreateMessage());
@@ -7107,7 +7534,8 @@ async function main() {
     if (command === 'storage' && subcommand === 'usage') return handleStorageUsage(session, flags);
     if (command === 'vm' && subcommand === 'plans') return handleVmPlans(session, flags);
     if (command === 'vm' && subcommand === 'list') return handleProjects(session, { ...flags, type: 'vm' });
-    if (command === 'vm' && subcommand === 'create') throw new CliError(PUBLIC_ERROR_CODE_MESSAGES.VM_CREATION_AGENT_ONLY);
+    if (command === 'vm' && subcommand === 'images') return handleVmImages(session, flags);
+    if (command === 'vm' && subcommand === 'create') return handleVmCreate(session, flags);
     if (command === 'vm' && subcommand === 'status') return handleVmStatus(session, flags);
     if (command === 'vm' && ['start', 'stop', 'restart'].includes(subcommand)) return handleVmPower(session, flags, subcommand);
     if (command === 'vm' && subcommand === 'delete') return handleVmDelete(session, flags);
