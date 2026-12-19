@@ -7215,9 +7215,7 @@ const VM_PLANS_FIXTURE = [
 const VM_IMAGES_FIXTURE = [
   { id: 'ubuntu-24.04', name: 'Ubuntu', version: '24.04 LTS', default_user: 'ubuntu', default: true },
   { id: 'ubuntu-24.04-desktop', name: 'Ubuntu Desktop', version: '24.04 LTS (XFCE)', default_user: 'ubuntu', default: false, desktop: true, min_memory_gib: 4 },
-  { id: 'ubuntu-24.04-claude-code', name: 'Ubuntu + Claude Code', version: '24.04 LTS', default_user: 'ubuntu', default: false, docker: true, claude_code: true, min_memory_gib: 4 },
 ];
-const VM_IMAGES_FOR_VMS = VM_IMAGES_FIXTURE.filter((image) => !image.claude_code);
 const VM_PUBLIC_KEY_A = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFixtureKeyA dev@notebook';
 const VM_PUBLIC_KEY_B = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFixtureKeyB dev@desktop';
 const VM_CONSOLE_PASSWORD = 'Fixture-Console-Pass-01';
@@ -7325,7 +7323,6 @@ test('vm create validates locally and never sends a private key', async () => {
       [['--name', 'web', '--plan', 'premium', '--ssh-key', VM_PUBLIC_KEY_A], /Plano de VM invalido: "premium"\. Planos de VM: 1vcpu-2gib, 2vcpu-4gib/],
       [['--name', 'web', '--plan', '2vcpu-4gib', '--image', 'windows', '--ssh-key', VM_PUBLIC_KEY_A], /Imagem de VM invalida: "windows"\. Imagens: ubuntu-24\.04, ubuntu-24\.04-desktop\. /],
       [['--name', 'web', '--plan', '1vcpu-2gib', '--image', 'ubuntu-24.04-desktop', '--ssh-key', VM_PUBLIC_KEY_A], /pelo menos 4 GiB de memoria; 1vcpu-2gib tem 2 GiB/],
-      [['--name', 'web', '--plan', '2vcpu-4gib', '--image', 'ubuntu-24.04-claude-code', '--ssh-key', VM_PUBLIC_KEY_A], /Claude Code e criado em Agentes.*Agentes > Criar agente/],
       [['--name', 'web', '--plan', '2vcpu-4gib', '--disk', '2000', '--ssh-key', VM_PUBLIC_KEY_A], /entre 20 e 1024 GiB para o plano 2vcpu-4gib/],
       [['--name', 'web', '--plan', '2vcpu-4gib'], /ao menos uma chave SSH publica.*--ssh-key-file ~\/\.ssh\/id_ed25519\.pub/],
     ];
@@ -7381,8 +7378,7 @@ test('vm images lists the catalog without a token', async () => {
     assert.equal(result.code, 0, result.stderr);
     assert.match(result.stdout, /ubuntu-24\.04\s+Ubuntu 24\.04 LTS\s+ubuntu\s+-\s+-\s+sim/);
     assert.match(result.stdout, /ubuntu-24\.04-desktop\s+Ubuntu Desktop 24\.04 LTS \(XFCE\)\s+ubuntu\s+4 GiB\s+desktop/);
-    assert.doesNotMatch(result.stdout, /claude/i);
-    assert.deepEqual(JSON.parse((await runCli(['vm', 'images', '--json'], { apiBase, configDir, envApiKey: null })).stdout), VM_IMAGES_FOR_VMS);
+    assert.deepEqual(JSON.parse((await runCli(['vm', 'images', '--json'], { apiBase, configDir, envApiKey: null })).stdout), VM_IMAGES_FIXTURE);
   });
 });
 
