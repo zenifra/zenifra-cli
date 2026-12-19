@@ -7214,8 +7214,10 @@ const VM_PLANS_FIXTURE = [
 ];
 const VM_IMAGES_FIXTURE = [
   { id: 'ubuntu-24.04', name: 'Ubuntu', version: '24.04 LTS', default_user: 'ubuntu', default: true },
+  { id: 'ubuntu-24.04-desktop', name: 'Ubuntu Desktop', version: '24.04 LTS (XFCE)', default_user: 'ubuntu', default: false, desktop: true, min_memory_gib: 4 },
   { id: 'ubuntu-24.04-claude-code', name: 'Ubuntu + Claude Code', version: '24.04 LTS', default_user: 'ubuntu', default: false, docker: true, claude_code: true, min_memory_gib: 4 },
 ];
+const VM_IMAGES_FOR_VMS = VM_IMAGES_FIXTURE.filter((image) => !image.claude_code);
 const VM_PUBLIC_KEY_A = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFixtureKeyA dev@notebook';
 const VM_PUBLIC_KEY_B = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFixtureKeyB dev@desktop';
 const VM_CONSOLE_PASSWORD = 'Fixture-Console-Pass-01';
@@ -7291,15 +7293,15 @@ test('vm create defaults to hourly and the default image, and --json returns the
   });
 });
 
-test('vm create accepts the Claude Code image without a key and warns when a replay has no password', async () => {
+test('vm create sends the chosen image and warns when a replay has no password', async () => {
   const creates = [];
   await withCliServer(vmCatalogHandler((req, res, body) => {
     creates.push(body);
     jsonResponse(res, 201, { status: 'success', data: { project_id: 'proj_vm', status: 'creating', type: 'vm' } });
   }), async ({ apiBase, configDir }) => {
-    const result = await runCli(['vm', 'create', '--name', 'claude', '--plan', '2vcpu-4gib', '--image', 'ubuntu-24.04-claude-code', '--storage', 'ephemeral', '--disk', '20'], { apiBase, configDir });
+    const result = await runCli(['vm', 'create', '--name', 'desktop', '--plan', '2vcpu-4gib', '--image', 'ubuntu-24.04-desktop', '--ssh-key', VM_PUBLIC_KEY_A, '--storage', 'ephemeral', '--disk', '20'], { apiBase, configDir });
     assert.equal(result.code, 0, result.stderr);
-    assert.deepEqual(creates[0].config.vm, { image: 'ubuntu-24.04-claude-code', ssh_public_keys: [], storage: 'ephemeral', disk_gib: 20 });
+    assert.deepEqual(creates[0].config.vm, { image: 'ubuntu-24.04-desktop', ssh_public_keys: [VM_PUBLIC_KEY_A], storage: 'ephemeral', disk_gib: 20 });
     assert.match(result.stdout, /A senha do console nao aparece de novo neste pedido repetido/);
   });
 });
@@ -7321,8 +7323,9 @@ test('vm create validates locally and never sends a private key', async () => {
       [['--name', 'web', '--plan', '2vcpu-4gib', '--payment-mode', 'weekly', '--ssh-key', VM_PUBLIC_KEY_A], /hourly, monthly ou yearly/],
       [['--name', 'web', '--plan', '2vcpu-4gib', '--disk', '10.5', '--ssh-key', VM_PUBLIC_KEY_A], /disco inteiro entre 20 e 1024 GiB/],
       [['--name', 'web', '--plan', 'premium', '--ssh-key', VM_PUBLIC_KEY_A], /Plano de VM invalido: "premium"\. Planos de VM: 1vcpu-2gib, 2vcpu-4gib/],
-      [['--name', 'web', '--plan', '2vcpu-4gib', '--image', 'windows', '--ssh-key', VM_PUBLIC_KEY_A], /Imagem de VM invalida: "windows"/],
-      [['--name', 'web', '--plan', '1vcpu-2gib', '--image', 'ubuntu-24.04-claude-code'], /pelo menos 4 GiB de memoria; 1vcpu-2gib tem 2 GiB/],
+      [['--name', 'web', '--plan', '2vcpu-4gib', '--image', 'windows', '--ssh-key', VM_PUBLIC_KEY_A], /Imagem de VM invalida: "windows"\. Imagens: ubuntu-24\.04, ubuntu-24\.04-desktop\. /],
+      [['--name', 'web', '--plan', '1vcpu-2gib', '--image', 'ubuntu-24.04-desktop', '--ssh-key', VM_PUBLIC_KEY_A], /pelo menos 4 GiB de memoria; 1vcpu-2gib tem 2 GiB/],
+      [['--name', 'web', '--plan', '2vcpu-4gib', '--image', 'ubuntu-24.04-claude-code', '--ssh-key', VM_PUBLIC_KEY_A], /Claude Code e criado em Agentes.*Agentes > Criar agente/],
       [['--name', 'web', '--plan', '2vcpu-4gib', '--disk', '2000', '--ssh-key', VM_PUBLIC_KEY_A], /entre 20 e 1024 GiB para o plano 2vcpu-4gib/],
       [['--name', 'web', '--plan', '2vcpu-4gib'], /ao menos uma chave SSH publica.*--ssh-key-file ~\/\.ssh\/id_ed25519\.pub/],
     ];
@@ -7377,8 +7380,9 @@ test('vm images lists the catalog without a token', async () => {
     const result = await runCli(['vm', 'images'], { apiBase, configDir, envApiKey: null });
     assert.equal(result.code, 0, result.stderr);
     assert.match(result.stdout, /ubuntu-24\.04\s+Ubuntu 24\.04 LTS\s+ubuntu\s+-\s+-\s+sim/);
-    assert.match(result.stdout, /ubuntu-24\.04-claude-code\s+Ubuntu \+ Claude Code 24\.04 LTS\s+ubuntu\s+4 GiB\s+Docker, Claude Code/);
-    assert.deepEqual(JSON.parse((await runCli(['vm', 'images', '--json'], { apiBase, configDir, envApiKey: null })).stdout), VM_IMAGES_FIXTURE);
+    assert.match(result.stdout, /ubuntu-24\.04-desktop\s+Ubuntu Desktop 24\.04 LTS \(XFCE\)\s+ubuntu\s+4 GiB\s+desktop/);
+    assert.doesNotMatch(result.stdout, /claude/i);
+    assert.deepEqual(JSON.parse((await runCli(['vm', 'images', '--json'], { apiBase, configDir, envApiKey: null })).stdout), VM_IMAGES_FOR_VMS);
   });
 });
 

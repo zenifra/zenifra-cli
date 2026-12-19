@@ -180,7 +180,7 @@ O CLI cria, lista, mostra, liga, desliga e apaga as VMs da organizacao. Se a cri
 zenifra vm plans
 zenifra vm images
 zenifra vm create --name minha-vm --plan 2vcpu-4gib --image ubuntu-24.04 --ssh-key-file ~/.ssh/id_ed25519.pub
-zenifra vm create --name claude --plan 2vcpu-4gib --image ubuntu-24.04-claude-code --storage ephemeral --disk 20
+zenifra vm create --name desktop --plan 2vcpu-4gib --image ubuntu-24.04-desktop --ssh-key-file ~/.ssh/id_ed25519.pub --storage ephemeral --disk 20
 zenifra vm list
 zenifra vm status --project <project-id>
 zenifra vm stop --project <project-id>

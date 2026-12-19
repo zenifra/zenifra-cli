@@ -803,12 +803,13 @@ const HELP_SPECS = [
     ],
     examples: [
       'zenifra vm create --name minha-vm --plan 2vcpu-4gib --image ubuntu-24.04 --ssh-key-file ~/.ssh/id_ed25519.pub',
-      'zenifra vm create --name claude --plan 2vcpu-4gib --image ubuntu-24.04-claude-code --storage ephemeral --disk 20',
+      'zenifra vm create --name desktop --plan 2vcpu-4gib --image ubuntu-24.04-desktop --ssh-key-file ~/.ssh/id_ed25519.pub --storage ephemeral --disk 20',
     ],
     output: 'VM criada: proj_1 (minha-vm), status creating.\nPlano: 2vcpu-4gib | Imagem: ubuntu-24.04 | Pagamento: hourly\nUsuario: ubuntu\n\nSenha do console: ****************\nATENCAO: esta senha aparece somente agora. Guarde-a agora em um cofre de senhas: o CLI nao a grava em lugar nenhum e ela nao sera mostrada de novo (para trocar, gere outra no console).',
     notes: [
       'A senha do console aparece uma unica vez, nesta resposta. O CLI nao grava a senha nem a chave em disco.',
-      'Pelo menos uma chave SSH publica e obrigatoria, exceto na imagem com Claude Code, que tambem entra pelo console no navegador.',
+      'Pelo menos uma chave SSH publica e obrigatoria.',
+      'O Claude Code nao e criado aqui: ele fica em Agentes (console: Agentes > Criar agente > Claude Code).',
       'Se a conexao cair no meio do pedido, repita o mesmo comando com a --idempotency-key mostrada no erro para nao criar duas VMs.',
       'Se a criacao direta ainda nao estiver liberada para a organizacao, a VM nasce junto com o agente de IA no console.',
       'Nenhum plano inclui disco: o disco e cobrado a parte, inteiro, por GB.',
@@ -820,7 +821,7 @@ const HELP_SPECS = [
     description: 'Lista as imagens de sistema disponiveis para criar uma VM. Nao exige login.',
     flags: ['--json  Imprime a resposta em JSON.'],
     examples: ['zenifra vm images', 'zenifra vm images --json'],
-    output: 'Imagem                    Sistema                         Usuario  Memoria minima  Inclui               Padrao\n------------------------  ------------------------------  -------  --------------  -------------------  ------\nubuntu-24.04              Ubuntu 24.04 LTS                ubuntu   -               -                    sim\nubuntu-24.04-claude-code  Ubuntu + Claude Code 24.04 LTS  ubuntu   4 GiB           Docker, Claude Code',
+    output: 'Imagem                    Sistema                         Usuario  Memoria minima  Inclui               Padrao\n------------------------  ------------------------------  -------  --------------  -------------------  ------\nubuntu-24.04              Ubuntu 24.04 LTS                ubuntu   -               -                    sim\nubuntu-24.04-desktop      Ubuntu Desktop 24.04 LTS (XFCE) ubuntu   4 GiB           desktop',
     jsonOutput: '[{"id":"ubuntu-24.04","name":"Ubuntu","version":"24.04 LTS","default_user":"ubuntu","default":true}]',
   },
   {
@@ -4213,12 +4214,19 @@ async function fetchVmCatalog(session, flags, path) {
   }
 }
 
+// Claude Code is created only under Agents (console: Agentes > Criar agente), never as a plain VM.
+const CLAUDE_CODE_IN_AGENTS_MESSAGE = 'O Claude Code e criado em Agentes, nao como maquina virtual: no console, abra Agentes > Criar agente e escolha Claude Code.';
+
+function isAgentOnlyVmImage(image) {
+  return Boolean(image?.claude_code);
+}
+
 function vmImageExtras(image) {
-  return [image.desktop ? 'desktop' : '', image.docker ? 'Docker' : '', image.claude_code ? 'Claude Code' : ''].filter(Boolean).join(', ');
+  return [image.desktop ? 'desktop' : '', image.docker ? 'Docker' : ''].filter(Boolean).join(', ');
 }
 
 async function handleVmImages(session, flags) {
-  const images = (await fetchVmCatalog(session, flags, '/project/vm/images')) ?? [];
+  const images = ((await fetchVmCatalog(session, flags, '/project/vm/images')) ?? []).filter((item) => !isAgentOnlyVmImage(item));
   if (flags.json) return printJson(images);
   printTable(images, [
     { label: 'Imagem', value: (item) => item.id },
@@ -4318,8 +4326,10 @@ async function handleVmCreate(session, flags) {
     : String(flags.image).trim();
   if (!imageId) throw vmCreateUsageError('Informe a imagem com --image <imagem> (veja "zenifra vm images").');
   const image = images?.find((item) => item.id === imageId);
+  if (isAgentOnlyVmImage(image)) throw new CliError(CLAUDE_CODE_IN_AGENTS_MESSAGE);
   if (images && !image) {
-    throw new CliError(`Imagem de VM invalida: "${imageId}". Imagens: ${images.map((item) => item.id).join(', ')}. Veja "zenifra vm images".`);
+    const available = images.filter((item) => !isAgentOnlyVmImage(item)).map((item) => item.id);
+    throw new CliError(`Imagem de VM invalida: "${imageId}". Imagens: ${available.join(', ')}. Veja "zenifra vm images".`);
   }
   const planMemory = plan?.permissions?.memory_gib;
   if (image?.min_memory_gib && Number.isFinite(planMemory) && planMemory < image.min_memory_gib) {
@@ -4328,7 +4338,7 @@ async function handleVmCreate(session, flags) {
   if (diskGib !== undefined && plan?.disk && (diskGib < plan.disk.min_gib || diskGib > plan.disk.max_gib)) {
     throw new CliError(`Escolha um disco inteiro entre ${plan.disk.min_gib} e ${plan.disk.max_gib} GiB para o plano ${planId}.`);
   }
-  if (sshPublicKeys.length === 0 && !(image?.claude_code)) {
+  if (sshPublicKeys.length === 0) {
     throw new CliError('Informe ao menos uma chave SSH publica para entrar na VM: --ssh-key-file ~/.ssh/id_ed25519.pub ou --ssh-key "ssh-ed25519 AAAA...". Para criar uma: ssh-keygen -t ed25519.');
   }
 
