@@ -4214,19 +4214,12 @@ async function fetchVmCatalog(session, flags, path) {
   }
 }
 
-// Claude Code is created only under Agents (console: Agentes > Criar agente), never as a plain VM.
-const CLAUDE_CODE_IN_AGENTS_MESSAGE = 'O Claude Code e criado em Agentes, nao como maquina virtual: no console, abra Agentes > Criar agente e escolha Claude Code.';
-
-function isAgentOnlyVmImage(image) {
-  return Boolean(image?.claude_code);
-}
-
 function vmImageExtras(image) {
   return [image.desktop ? 'desktop' : '', image.docker ? 'Docker' : ''].filter(Boolean).join(', ');
 }
 
 async function handleVmImages(session, flags) {
-  const images = ((await fetchVmCatalog(session, flags, '/project/vm/images')) ?? []).filter((item) => !isAgentOnlyVmImage(item));
+  const images = (await fetchVmCatalog(session, flags, '/project/vm/images')) ?? [];
   if (flags.json) return printJson(images);
   printTable(images, [
     { label: 'Imagem', value: (item) => item.id },
@@ -4326,10 +4319,8 @@ async function handleVmCreate(session, flags) {
     : String(flags.image).trim();
   if (!imageId) throw vmCreateUsageError('Informe a imagem com --image <imagem> (veja "zenifra vm images").');
   const image = images?.find((item) => item.id === imageId);
-  if (isAgentOnlyVmImage(image)) throw new CliError(CLAUDE_CODE_IN_AGENTS_MESSAGE);
   if (images && !image) {
-    const available = images.filter((item) => !isAgentOnlyVmImage(item)).map((item) => item.id);
-    throw new CliError(`Imagem de VM invalida: "${imageId}". Imagens: ${available.join(', ')}. Veja "zenifra vm images".`);
+    throw new CliError(`Imagem de VM invalida: "${imageId}". Imagens: ${images.map((item) => item.id).join(', ')}. Veja "zenifra vm images".`);
   }
   const planMemory = plan?.permissions?.memory_gib;
   if (image?.min_memory_gib && Number.isFinite(planMemory) && planMemory < image.min_memory_gib) {
