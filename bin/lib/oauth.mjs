@@ -100,6 +100,43 @@ export function openBrowser(url) {
     child.once('error', () => { clearTimeout(timer); resolve(false); }); child.once('exit', code => { clearTimeout(timer); resolve(code === 0); });
   });
 }
+const CALLBACK_KEYS = ['code', 'state', 'iss', 'error', 'error_description', 'error_uri'];
+const CODE_PATTERN = /^[\x21-\x7e]{1,2048}$/;
+function sameState(candidate, state) {
+  const value = Buffer.from(candidate || '');
+  return value.length === state.length && timingSafeEqual(value, Buffer.from(state));
+}
+/**
+ * Reads what the person pasted after the browser failed to reach 127.0.0.1 on another computer: the whole callback
+ * address (checked like the listener: path, state, issuer, single values) or only the code. A bare code needs no
+ * state: it only works with this login's PKCE verifier, which never leaves this process.
+ */
+export function parsePastedCallback(text, { state, issuer }) {
+  const value = String(text ?? '').trim().replace(/^["'<]+|["'>]+$/g, '');
+  if (!value) return { ok: false, message: 'Cole o endereco inteiro da barra do navegador (comeca com http://127.0.0.1).' };
+  if (value.length > 8192) return { ok: false, message: 'Endereco grande demais. Cole somente o endereco da barra do navegador.' };
+  const looksLikeAddress = /^https?:\/\//i.test(value) || value.startsWith('/') || value.startsWith('?') || value.includes('=');
+  if (!looksLikeAddress) {
+    return CODE_PATTERN.test(value) ? { ok: true, code: value } : { ok: false, message: 'Codigo invalido. Cole o endereco inteiro da barra do navegador.' };
+  }
+  let url;
+  try {
+    url = /^https?:\/\//i.test(value) ? new URL(value)
+      : value.startsWith('/') ? new URL(value, 'http://127.0.0.1')
+        : new URL(`http://127.0.0.1/oauth/callback?${value.replace(/^\?/, '')}`);
+  } catch { return { ok: false, message: 'Endereco invalido. Copie o endereco inteiro da barra do navegador e cole aqui.' }; }
+  const p = url.searchParams;
+  if (url.pathname !== '/oauth/callback' || [...p.keys()].some(k => !CALLBACK_KEYS.includes(k) || p.getAll(k).length !== 1)) {
+    return { ok: false, message: 'Este nao e o endereco de retorno do login. Ele comeca com http://127.0.0.1 e tem /oauth/callback.' };
+  }
+  if (!sameState(p.get('state'), state)) {
+    return { ok: false, message: 'Este endereco e de outra tentativa de login. Cole o endereco aberto a partir do link mostrado acima.' };
+  }
+  if (p.get('iss') !== issuer || p.has('code') === p.has('error') || (p.has('code') && !CODE_PATTERN.test(p.get('code')))) {
+    return { ok: false, message: 'Endereco de retorno invalido. Copie o endereco inteiro da barra do navegador e cole aqui.' };
+  }
+  return p.has('error') ? { ok: true, error: true } : { ok: true, code: p.get('code') };
+}
 export async function oauthLogin(apiBase, { readOnly = false, onAuthorize, timeoutMs = 180_000, signal } = {}) {
   const target = oauthTarget(apiBase);
   const metadata = await jsonRequest(`${target.issuer}/.well-known/oauth-authorization-server`, {}, signal);
@@ -143,7 +180,16 @@ export async function oauthLogin(apiBase, { readOnly = false, onAuthorize, timeo
       scope, state, code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256' }).toString();
     timer = setTimeout(() => rejectCode(new Error('Tempo de login OAuth esgotado. Tente novamente.')), timeoutMs);
     signal?.addEventListener('abort', cancel, { once: true }); if (signal?.aborted) cancel();
-    await onAuthorize(authorize.toString());
+    // Pasted callback (browser on another computer): same checks as the listener; the first valid answer wins.
+    const submitCallback = text => {
+      if (accepted) return { accepted: false, message: 'O login ja foi recebido.' };
+      const result = parsePastedCallback(text, { state, issuer: target.issuer });
+      if (!result.ok) return { accepted: false, message: result.message };
+      accepted = true;
+      if (result.error) rejectCode(new Error('Login OAuth cancelado ou recusado.')); else resolveCode(result.code);
+      return { accepted: true };
+    };
+    await onAuthorize(authorize.toString(), { submitCallback });
     const code = await pending;
     return await tokenRequest(target, { grant_type: 'authorization_code', code, code_verifier: verifier, redirect_uri: redirectUri }, scope, signal);
   } finally {

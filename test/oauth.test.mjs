@@ -201,3 +201,82 @@ test('SIGINT while waiting to persist OAuth keeps the previous profile and never
  assert.notEqual(await closed,0);assert.ok(!out.includes('sucesso'));assert.ok(!out.includes('SECRET_NEW'));assert.ok(!err.includes('SECRET_NEW'));
  assert.equal(await readFile(join(dir,'profiles.json'),'utf8'),before);
 });
+import { parsePastedCallback } from '../bin/lib/oauth.mjs';
+test('pasted callback accepts the whole address or the bare code and checks state, issuer and path',()=>{
+ const state='s'.repeat(43);const issuer='https://api.example';const ok=`http://127.0.0.1:41234/oauth/callback?code=abc123&state=${state}&iss=${encodeURIComponent(issuer)}`;
+ assert.deepEqual(parsePastedCallback(ok,{state,issuer}),{ok:true,code:'abc123'});
+ assert.deepEqual(parsePastedCallback(`  "${ok}"  `,{state,issuer}),{ok:true,code:'abc123'});
+ assert.deepEqual(parsePastedCallback(`/oauth/callback?code=abc123&state=${state}&iss=${issuer}`,{state,issuer}),{ok:true,code:'abc123'});
+ assert.deepEqual(parsePastedCallback('abc123',{state,issuer}),{ok:true,code:'abc123'});
+ assert.deepEqual(parsePastedCallback(`http://127.0.0.1:1/oauth/callback?error=access_denied&state=${state}&iss=${issuer}`,{state,issuer}),{ok:true,error:true});
+ for(const [text,pattern] of [
+  ['',/Cole o endereco inteiro/],
+  [ok.replace(state,'t'.repeat(43)),/outra tentativa de login/],
+  [ok.replace('/oauth/callback','/outro'),/nao e o endereco de retorno/],
+  [ok.replace(encodeURIComponent(issuer),'https://other.example'),/Endereco de retorno invalido/],
+  [`${ok}&state=${state}`,/nao e o endereco de retorno/],
+  ['codigo com espaco',/Codigo invalido/],
+ ]) { const result=parsePastedCallback(text,{state,issuer}); assert.equal(result.ok,false,text); assert.match(result.message,pattern); }
+});
+test('submitCallback finishes the login with a pasted address while the listener still runs',async t=>{
+ let issuer,exchanged;issuer=await fixture(t,async(req,res)=>{
+ if(req.url.startsWith('/.well-known'))return res.end(JSON.stringify(metadata(issuer)));
+ let raw='';for await(const chunk of req)raw+=chunk;exchanged=new URLSearchParams(raw);
+ res.end(JSON.stringify({access_token:'access',refresh_token:'refresh',token_type:'Bearer',expires_in:300,scope:'cli:read offline_access'}));
+ });
+ const answers=[];
+ const result=await oauthLogin(issuer+'/v1',{onAuthorize:async(address,{submitCallback})=>{
+ const auth=new URL(address);const cb=new URL(auth.searchParams.get('redirect_uri'));
+ cb.search=new URLSearchParams({code:'pasted-code',state:'wrong',iss:issuer}).toString();answers.push(submitCallback(cb.toString()));
+ cb.search=new URLSearchParams({code:'pasted-code',state:auth.searchParams.get('state'),iss:issuer}).toString();answers.push(submitCallback(cb.toString()));
+ answers.push(submitCallback(cb.toString()));
+ // The listener no longer accepts a second answer.
+ assert.equal((await fetch(cb)).status,400);
+ }});
+ assert.equal(answers[0].accepted,false);assert.match(answers[0].message,/outra tentativa/);
+ assert.deepEqual(answers[1],{accepted:true});assert.equal(answers[2].accepted,false);
+ assert.equal(exchanged.get('code'),'pasted-code');assert.match(exchanged.get('redirect_uri'),/^http:\/\/127\.0\.0\.1:\d+\/oauth\/callback$/);
+ assert.equal(result.accessToken,'access');
+});
+function oauthOrgIssuer(t,orgs){let issuer;return fixture(t,(req,res)=>{res.setHeader('content-type','application/json');
+ if(req.url.startsWith('/.well-known'))return res.end(JSON.stringify(metadata(issuer)));
+ if(req.url==='/v1/oauth/token')return res.end(JSON.stringify({access_token:'SECRET_ACCESS',refresh_token:'SECRET_REFRESH',token_type:'Bearer',expires_in:300,scope:'cli:read cli:write offline_access'}));
+ if(req.url==='/v1/organizations'){assert.equal(req.headers.authorization,'Bearer SECRET_ACCESS');return res.end(JSON.stringify({status:'success',data:orgs}));}
+ res.statusCode=404;res.end('{}');}).then(value=>(issuer=value));}
+function scriptQuote(value){return `'${String(value).replaceAll("'","'\\''")}'`;}
+test('CLI --no-browser in a terminal accepts the pasted callback address from another computer',async t=>{
+ const issuer=await oauthOrgIssuer(t,[{id:'org_1',name:'Pessoal'}]);
+ const dir=await mkdtemp(join(tmpdir(),'zenifra-oauth-paste-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+ const command=[process.execPath,'bin/zenifra.mjs','auth','login','--oauth','--no-browser','--profile','vm','--api-base',issuer+'/v1'].map(scriptQuote).join(' ');
+ const child=spawn('script',['-q','-e','-c',command,'/dev/null'],{env:{...process.env,ZENIFRA_CONFIG_DIR:dir,ZENIFRA_API_KEY:'',ZENIFRA_API_URL:'',ZENIFRA_PROFILE:''},stdio:['pipe','pipe','pipe']});
+ t.after(()=>child.kill());let out='';const closed=new Promise(r=>child.once('close',r));let step=0;let auth;
+ const onData=b=>{out+=b;
+  if(step===0&&/Endereco de retorno> /.test(out)){step=1;auth=new URL(out.match(/http:\/\/127\.0\.0\.1:\d+\/v1\/oauth\/authorize\?[^\s]+/)[0]);
+   const cb=new URL(auth.searchParams.get('redirect_uri'));cb.search=new URLSearchParams({code:'c',state:'wrong',iss:issuer}).toString();child.stdin.write(`${cb}\r`);}
+  else if(step===1&&/outra tentativa de login/.test(out)){step=2;const cb=new URL(auth.searchParams.get('redirect_uri'));cb.search=new URLSearchParams({code:'fixture-code',state:auth.searchParams.get('state'),iss:issuer}).toString();child.stdin.write(`${cb}\r`);}
+ };
+ child.stdout.on('data',onData);child.stderr.on('data',onData);
+ assert.equal(await closed,0,out);assert.equal(step,2);
+ assert.match(out,/Se o navegador estiver em outro computador, ele vai mostrar erro em 127\.0\.0\.1; copie o endereco inteiro da barra e cole aqui\./);
+ assert.match(out,/Retorno recebido/);assert.match(out,/Login OAuth realizado com sucesso/);assert.match(out,/Organizacao ativa: org_1/);assert.ok(!out.includes('SECRET'));
+ const store=JSON.parse(await readFile(join(dir,'profiles.json'),'utf8'));assert.equal(store.profiles.vm.selectedOrganizationId,'org_1');assert.equal(store.profiles.vm.oauth.refreshToken,'SECRET_REFRESH');
+});
+async function oauthLoginWithoutTerminal(issuer,dir,extraArgs){
+ const child=spawn(process.execPath,['bin/zenifra.mjs','auth','login','--oauth','--no-browser','--api-base',issuer+'/v1',...extraArgs],{env:{...process.env,ZENIFRA_CONFIG_DIR:dir,ZENIFRA_API_KEY:'',ZENIFRA_API_URL:'',ZENIFRA_PROFILE:''},stdio:['ignore','pipe','pipe']});
+ let out='',err='',sent=false;const closed=new Promise(r=>child.once('close',r));
+ child.stderr.on('data',b=>err+=b);child.stdout.on('data',async b=>{out+=b;const address=out.match(/http:\/\/127\.0\.0\.1:\d+\/v1\/oauth\/authorize\?[^\n]+/);if(address&&!sent){sent=true;const auth=new URL(address[0]);const cb=new URL(auth.searchParams.get('redirect_uri'));cb.search=new URLSearchParams({code:'fixture-code',state:auth.searchParams.get('state'),iss:issuer}).toString();await fetch(cb);}});
+ return {code:await closed,out,err};
+}
+test('CLI OAuth without a terminal: --org picks the organization, no --org keeps the login and lists them, active profile unchanged',async t=>{
+ const issuer=await oauthOrgIssuer(t,[{id:'org_1',name:'Pessoal'},{id:'org_2',name:'Empresa'}]);
+ const dir=await profileFixture(t,issuer);
+ let result=await oauthLoginWithoutTerminal(issuer,dir,['--profile','vm']);
+ assert.equal(result.code,0,result.err);assert.doesNotMatch(result.out,/Endereco de retorno/);
+ assert.doesNotMatch(result.err,/Organizacao invalida/);
+ assert.match(result.err,/2 organizacoes e nenhuma foi escolhida.*"zenifra org set --org <id>" --profile vm/);assert.match(result.err,/org_2\s+Empresa/);
+ assert.match(result.out,/Perfil "vm" salvo\. O perfil ativo continua "test"/);
+ let store=JSON.parse(await readFile(join(dir,'profiles.json'),'utf8'));assert.equal(store.activeProfile,'test');assert.equal(store.profiles.vm.selectedOrganizationId,undefined);
+ result=await oauthLoginWithoutTerminal(issuer,dir,['--profile','vm','--org','org_2','--activate']);
+ assert.equal(result.code,0,result.err);assert.match(result.out,/Organizacao ativa: org_2/);assert.doesNotMatch(result.out,/continua/);
+ store=JSON.parse(await readFile(join(dir,'profiles.json'),'utf8'));assert.equal(store.activeProfile,'vm');assert.equal(store.profiles.vm.selectedOrganizationId,'org_2');
+});
