@@ -582,8 +582,8 @@ const HELP_SPECS = [
   {
     command: 'database credentials rotate',
     usage: 'zenifra database credentials rotate --project <id> [--wait] [--idempotency-key <key>] [--interval <seconds>] [--timeout <seconds>] [--connection-file <path>] [--json]',
-    description: 'Renova a credencial do banco. PostgreSQL, MariaDB e ClickHouse renovam na hora e mostram a nova senha uma unica vez; Key Value, Cache e Queue retornam uma operacao acompanhavel.',
-    flags: ['--project <id>           ID do projeto.', '--wait                   Key Value, Cache e Queue: aguarda a conclusao.', '--idempotency-key <key>  Key Value, Cache e Queue: chave para repetir a mesma solicitacao.', '--interval <seconds>     Intervalo do polling com --wait. Padrao: 2.', '--timeout <seconds>      Timeout total com --wait. Padrao: 900.', '--connection-file <path> Salva a conexao com a nova credencial em arquivo privado (modo 600).', '--json                   Imprime a resposta em JSON.'],
+    description: 'Renova a credencial do banco. PostgreSQL, MariaDB e ClickHouse mostram a nova senha uma unica vez, e o comando espera quando a troca demora; Key Value, Cache e Queue retornam uma operacao acompanhavel.',
+    flags: ['--project <id>           ID do projeto.', '--wait                   Key Value, Cache e Queue: aguarda a conclusao.', '--idempotency-key <key>  Key Value, Cache e Queue: chave para repetir a mesma solicitacao.', '--interval <seconds>     Intervalo entre as consultas durante a espera. Padrao: 2.', '--timeout <seconds>      Tempo maximo de espera. Padrao: 900.', '--connection-file <path> Salva a conexao com a nova credencial em arquivo privado (modo 600).', '--json                   Imprime a resposta em JSON.'],
     examples: ['zenifra database credentials rotate --project proj_1', 'zenifra database credentials rotate --project proj_1 --connection-file ./db.env', 'zenifra database credentials rotate --project proj_1 --wait --timeout 120'],
     output: 'Credencial renovada. Guarde a nova senha agora: ela nao sera exibida novamente.\nSenha: <nova-senha>',
     notes: ['Aplicacoes que usam a senha antiga precisam receber a nova.', 'O CLI nao grava a senha no perfil nem em log.'],
@@ -591,11 +591,11 @@ const HELP_SPECS = [
   {
     command: 'database credentials status',
     usage: 'zenifra database credentials status --project <id> --operation <id> [--connection-file <path>] [--json]',
-    description: 'Consulta o estado de uma renovacao de credencial de Key Value, Cache ou Queue.',
+    description: 'Consulta o estado de uma renovacao de credencial. Em PostgreSQL, MariaDB e ClickHouse, mostra a nova senha uma unica vez quando a troca termina.',
     flags: ['--project <id>           ID do projeto.', '--operation <id>         ID da operacao.', '--connection-file <path> Salva a conexao concluida em arquivo privado.', '--json                   Imprime a resposta em JSON.'],
     examples: ['zenifra database credentials status --project proj_1 --operation rotation_123'],
     output: 'Operacao: rotation_123\nEstado: completed',
-    notes: ['PostgreSQL, MariaDB e ClickHouse renovam a credencial na hora, sem operacao para acompanhar.'],
+    notes: ['Em PostgreSQL, MariaDB e ClickHouse, a operacao aparece quando a troca demora, e a nova senha fica disponivel por 15 minutos.'],
   },
   {
     command: 'storage',
@@ -2200,6 +2200,7 @@ const PUBLIC_ERROR_CODE_MESSAGES = {
   GIT_VERSION_REF_OVERRIDE: 'Este projeto publica a versao mais recente da tag ou release. Rode o deploy sem --branch e sem --commit-sha.',
   DATABASE_CREDENTIAL_ROTATION_IN_PROGRESS: 'A credencial deste banco ja esta sendo renovada. Aguarde alguns instantes e confira com "zenifra database status".',
   DATABASE_CREDENTIAL_ROTATION_FAILED: 'Nao foi possivel renovar a credencial do banco. Tente novamente em instantes.',
+  DATABASE_CREDENTIAL_ROTATION_NOT_FOUND: 'Troca de senha nao encontrada ou expirada: a nova senha fica disponivel por 15 minutos. Gere outra com "zenifra database credentials rotate".',
   OBJECT_STORAGE_NOT_AVAILABLE: 'O Armazem ainda nao esta disponivel para esta organizacao. Tente novamente em instantes; se continuar, fale com o suporte.',
   OBJECT_STORAGE_NOT_FOUND: 'Armazem nao encontrado nesta organizacao. Veja "zenifra storage status".',
   OBJECT_STORAGE_UNAVAILABLE: 'O Armazem esta temporariamente indisponivel. Tente novamente em instantes.',
@@ -6667,13 +6668,11 @@ async function saveConnectionFile(flags, data) {
 async function handleDatabaseCredentialStatus(session, flags) {
   const target = await resolveDatabaseProject(session, flags, 'database credentials status');
   if (!target) return;
-  if (!target.managed) {
-    throw new CliError(`A renovacao de credencial de ${DATABASE_ENGINE_LABELS[target.type]} e imediata: a nova senha aparece na resposta de "zenifra database credentials rotate". Nao ha operacao para acompanhar.`);
-  }
   if (!flags.operation || flags.operation === true) {
     printCommandHelpAndFail('database credentials status');
     return;
   }
+  if (!target.managed) return handleDatabasePasswordStatus(session, flags, target);
   const data = unwrapData(await request(
     session,
     flags,
@@ -6728,9 +6727,54 @@ function printDatabasePassword(data) {
   printLinkedApplications(data.linked_applications);
 }
 
-async function rotateDatabasePassword(session, flags, { projectId, orgId }) {
-  const data = unwrapData(await request(session, flags, 'PATCH', `/project/${projectId}/database/password`, { orgId, body: {} }));
-  if (!data?.password) throw new CliError('A API nao retornou a nova senha. Tente novamente.');
+const DATABASE_PASSWORD_FAILURE_MESSAGES = {
+  DATABASE_CREDENTIAL_ROTATION_FAILED: 'A senha nao foi trocada e a anterior continua valendo. Tente novamente em instantes.',
+  DATABASE_CREDENTIAL_ROTATION_INTERRUPTED: 'A troca de senha foi interrompida e a senha anterior esta sendo restaurada. Aguarde alguns minutos e gere uma nova.',
+};
+
+async function readDatabasePasswordRotation(session, flags, { projectId, orgId }, operationId) {
+  const data = unwrapData(await request(session, flags, 'GET', `/project/${projectId}/database/password/${encodeURIComponent(operationId)}`, { orgId }));
+  if (data?.state === 'failed') {
+    const error = new CliError(Object.hasOwn(DATABASE_PASSWORD_FAILURE_MESSAGES, String(data.code))
+      ? DATABASE_PASSWORD_FAILURE_MESSAGES[data.code]
+      : 'A troca de senha falhou. Tente novamente em instantes.');
+    error.rotationFailed = true;
+    throw error;
+  }
+  return data;
+}
+
+// Falha de rede, limite de consultas e erro temporario nao encerram a espera: a troca continua na Zenifra.
+function isTemporaryRequestError(error) {
+  if (!(error instanceof CliError) || error.rotationFailed) return false;
+  return error.httpStatus === undefined || error.httpStatus === 429 || error.httpStatus >= 500;
+}
+
+async function waitForDatabasePassword(session, flags, target, operationId, { intervalMs, timeoutMs }) {
+  const command = `zenifra database credentials status --project ${target.projectId} --operation ${operationId}`;
+  const startedAt = Date.now();
+  process.stderr.write(`A troca de senha continua em andamento. Se este comando for interrompido, receba a senha com:\n  ${command}\n`);
+
+  while (true) {
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, intervalMs));
+    try {
+      const data = await readDatabasePasswordRotation(session, flags, target, operationId);
+      if (data?.state === 'completed') return data;
+    } catch (error) {
+      if (!isTemporaryRequestError(error)) throw error;
+    }
+    if (Date.now() - startedAt >= timeoutMs) {
+      throw new CliError(`A troca de senha ainda nao terminou. Receba a senha com: ${command}`);
+    }
+  }
+}
+
+async function deliverDatabasePassword(session, flags, { projectId, orgId }, data) {
+  if (!data?.password) {
+    throw new CliError(data?.password_delivered
+      ? 'A senha foi trocada, mas ja foi entregue em outra consulta e nao pode ser exibida de novo. Se voce nao a guardou, gere outra com "zenifra database credentials rotate".'
+      : 'A API nao retornou a nova senha. A senha do banco pode ter mudado: confira a conexao antes de gerar outra.');
+  }
   if (!flags.connectionFile) {
     if (flags.json) return printJson(data);
     return printDatabasePassword(data);
@@ -6741,10 +6785,36 @@ async function rotateDatabasePassword(session, flags, { projectId, orgId }) {
     printDatabasePassword(data);
     throw new CliError(`Nao foi possivel montar a conexao para ${flags.connectionFile}. Guarde a senha exibida acima.`);
   }
-  await writeConnectionFile(String(flags.connectionFile), connectionString);
+  try {
+    await writeConnectionFile(String(flags.connectionFile), connectionString);
+  } catch (error) {
+    // A senha so e entregue uma vez: sem o arquivo, ela precisa aparecer aqui.
+    printDatabasePassword(data);
+    throw error;
+  }
   if (flags.json) return printJson({ project_id: projectId, connection_saved: true, connection_file: String(flags.connectionFile), linked_applications: data.linked_applications ?? [] });
   process.stdout.write(`Credencial renovada e conexao salva em ${flags.connectionFile}.\n`);
   printLinkedApplications(data.linked_applications);
+}
+
+async function rotateDatabasePassword(session, flags, target) {
+  // Opcoes invalidas sao recusadas antes de a troca comecar.
+  const wait = {
+    intervalMs: parseSecondsOption(flags.interval, '--interval', { defaultValue: 2, min: 0.1 }) * 1000,
+    timeoutMs: parseSecondsOption(flags.timeout, '--timeout', { defaultValue: 900, min: 1 }) * 1000,
+  };
+  const accepted = unwrapData(await request(session, flags, 'PATCH', `/project/${target.projectId}/database/password`, { orgId: target.orgId, body: {} }));
+  const data = !accepted?.password && accepted?.operation_id
+    ? await waitForDatabasePassword(session, flags, target, accepted.operation_id, wait)
+    : accepted;
+  return deliverDatabasePassword(session, flags, target, data);
+}
+
+async function handleDatabasePasswordStatus(session, flags, target) {
+  const data = await readDatabasePasswordRotation(session, flags, target, String(flags.operation));
+  if (data?.state === 'completed') return deliverDatabasePassword(session, flags, target, data);
+  if (flags.json) return printJson(data);
+  process.stdout.write('A troca de senha ainda esta em andamento. Consulte de novo em alguns segundos.\n');
 }
 
 async function handleDatabaseCredentialRotate(session, flags) {

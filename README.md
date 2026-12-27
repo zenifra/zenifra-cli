@@ -503,7 +503,7 @@ Observacoes do wizard:
 - em Key Value, Cache e Queue, a capacidade é definida pelo plano e a CLI não pergunta instâncias, imagem, variáveis de ambiente ou exposição HTTP
 - em Jobs, a imagem OCI pronta é obrigatória, o cron usa cinco campos em UTC, a cobrança é por minuto inteiro e a CLI não pergunta origem GitHub, tipo de pagamento, comando, argumentos, exposição HTTP, porta ou instâncias
 - a conexão mascarada pode ser consultada a qualquer momento; a credencial completa aparece apenas na criação ou em uma rotação concluída, podendo ser salva em arquivo privado com `--connection-file <path>`
-- `database credentials rotate` renova na hora a senha de PostgreSQL, MariaDB e ClickHouse e mostra a nova senha uma única vez; em Key Value, Cache e Queue retorna uma operação assíncrona: use `--wait` ou `database credentials status` para acompanhar
+- `database credentials rotate` renova a senha de PostgreSQL, MariaDB e ClickHouse e mostra a nova senha uma única vez; se a troca demorar, o comando espera e informa a operação, que pode ser consultada por 15 minutos com `database credentials status`; em Key Value, Cache e Queue retorna uma operação assíncrona: use `--wait` ou `database credentials status` para acompanhar
 - `database status`, `database connection` e `database credentials` identificam o tipo do banco pelo projeto; projetos HTTP e Jobs não são bancos
 
 Exemplo de entrega segura para automação local:
