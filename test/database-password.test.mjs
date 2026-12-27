@@ -112,7 +112,7 @@ test('a conexao da troca demorada vai para o arquivo privado', async () => {
   assert.equal(result.code, 0, result.stderr);
   assert.match(await readFile(file, 'utf8'), /app:nova%2Fsenha@db\.example\.test/);
   assert.equal((await stat(file)).mode & 0o777, 0o600);
-  assert.doesNotMatch(result.stdout, /nova/);
+  assert.doesNotMatch(result.stdout, /nova(\/|%2F)senha/);
 });
 
 test('se o arquivo nao puder ser gravado, a senha aparece na tela', async () => {

@@ -7022,6 +7022,10 @@ test('database credentials rotate renews a PostgreSQL password synchronously wit
       jsonResponse(res, 200, { status: 'success', data: { host: 'db.example.test', port: 5432, username: 'app', connectionString: 'postgresql://app:********@db.example.test:5432/app' } });
       return;
     }
+    if (req.method === 'GET' && req.url === '/v1/project/proj_pg/database/password/op_1') {
+      jsonResponse(res, 404, { status: 'failed', code: 'DATABASE_CREDENTIAL_ROTATION_NOT_FOUND', message: 'Password change not found or expired. Generate a new password.' });
+      return;
+    }
     jsonResponse(res, 404, { status: 'failed', message: `unexpected ${req.method} ${req.url}` });
   }, async ({ apiBase, configDir }) => {
     let result = await runCli(['database', 'credentials', 'rotate', '--project', 'proj_pg'], { apiBase, configDir });
@@ -7044,7 +7048,7 @@ test('database credentials rotate renews a PostgreSQL password synchronously wit
 
     result = await runCli(['database', 'credentials', 'status', '--project', 'proj_pg', '--operation', 'op_1'], { apiBase, configDir });
     assert.equal(result.code, 1);
-    assert.match(result.stderr, /PostgreSQL e imediata/);
+    assert.match(result.stderr, /Troca de senha nao encontrada ou expirada/);
 
     conflict = true;
     result = await runCli(['database', 'credentials', 'rotate', '--project', 'proj_pg'], { apiBase, configDir });
