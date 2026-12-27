@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const CLI = resolve(import.meta.dirname, '../bin/zenifra.mjs');
+const CLI = fileURLToPath(new URL('../bin/zenifra.mjs', import.meta.url));
 const ROTATE = 'PATCH /v1/project/proj_pg/database/password';
 const STATUS = 'GET /v1/project/proj_pg/database/password/op_1';
 const RUNNING = { status: 200, body: { status: 'success', data: { operation_id: 'op_1', state: 'running' } } };
