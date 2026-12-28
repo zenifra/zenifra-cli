@@ -108,8 +108,8 @@ const VALKEY_CATALOG = {
   ],
 };
 const STORAGE_PLAN_CATALOG = [
-  { storage: '1gb_persistente', prices: { hourly: 0.5, monthly: 360, yearly: 4320 }, persistent: true },
-  { storage: '1gb_efêmero', prices: { hourly: 0.25, monthly: 180, yearly: 2160 }, persistent: false },
+  { storage: '1gb_persistente', prices: { hourly: 0.06111111111111111, monthly: 44, yearly: 484 }, persistent: true },
+  { storage: '1gb_efêmero', prices: { hourly: 0.022222222222222223, monthly: 16, yearly: 176 }, persistent: false },
 ];
 const GIT_RUNTIME_CATALOG = [
   { id: 'nodejs', label: 'Node.js', default_version: '24', default_start_command: 'npm start', versions: [{ id: '26', label: '26' }, { id: '24', label: '24' }, { id: '22', label: '22' }, { id: '20', label: '20' }] },
@@ -764,7 +764,7 @@ test('plans formats HTTP catalog prices from centavos to BRL', async () => {
   });
 });
 
-test('plans preserves BRL units for storage catalog prices', async () => {
+test('plans converts storage catalog prices from cents to BRL', async () => {
   await withCliServer(async (req, res) => {
     assert.equal(req.method, 'GET');
     assert.equal(req.url, '/v1/project/storage/plans');
@@ -775,9 +775,9 @@ test('plans preserves BRL units for storage catalog prices', async () => {
     assert.equal(result.code, 0, result.stderr);
     const persistentRow = result.stdout.split('\n').find((line) => line.includes('Persistente'));
     assert.ok(persistentRow);
-    assert.match(persistentRow, /R\$[\s\u00a0]*0,50/);
-    assert.match(persistentRow, /R\$[\s\u00a0]*360,00/);
-    assert.match(persistentRow, /R\$[\s\u00a0]*4\.320,00/);
+    assert.match(persistentRow, /R\$[\s\u00a0]*0,000611/);
+    assert.match(persistentRow, /R\$[\s\u00a0]*0,44/);
+    assert.match(persistentRow, /R\$[\s\u00a0]*4,84/);
   });
 });
 
