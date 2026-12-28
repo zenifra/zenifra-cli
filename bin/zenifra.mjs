@@ -4163,9 +4163,9 @@ function printPlansCatalogs(payload, type) {
     printTable(asArray(payload.storage), [
       { label: 'Storage', value: (storage) => humanizeStorageName(storage.storage).storage },
       { label: 'Tipo', value: (storage) => humanizeStorageName(storage.storage).type },
-      { label: 'Hora', value: (storage) => formatBrl(storage.prices?.hourly) },
-      { label: 'Mes', value: (storage) => formatBrl(storage.prices?.monthly) },
-      { label: 'Ano', value: (storage) => formatBrl(storage.prices?.yearly) },
+      { label: 'Hora', value: (storage) => formatJobBrlFromCents(storage.prices?.hourly, 6) },
+      { label: 'Mes', value: (storage) => formatBrlFromCents(storage.prices?.monthly) },
+      { label: 'Ano', value: (storage) => formatBrlFromCents(storage.prices?.yearly) },
     ]);
   }
 
