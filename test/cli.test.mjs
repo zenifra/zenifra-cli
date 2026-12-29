@@ -2408,6 +2408,28 @@ test('project autoscaling set validates target percentages before calling the AP
   });
 });
 
+test('project image set says the current version stays online while a big image is still downloading', async () => {
+  const accepted = { status: 'accepted', code: 'IMAGE_DOWNLOAD_IN_PROGRESS', message: 'still downloading' };
+
+  await withCliServer(async (req, res) => {
+    assertApiKeyAuth(req);
+    if (req.method === 'PATCH' && req.url === '/v1/project/proj_1/image') {
+      jsonResponse(res, 202, accepted);
+      return;
+    }
+    jsonResponse(res, 404, { status: 'failed', message: `unexpected ${req.method} ${req.url}` });
+  }, async ({ apiBase, configDir }) => {
+    const args = ['project', 'image', 'set', '--project', 'proj_1', '--image', 'ghcr.io/acme/big:2'];
+    const text = await runCli(args, { apiBase, configDir });
+    const json = await runCli([...args, '--json'], { apiBase, configDir });
+
+    assert.equal(text.code, 0);
+    assert.match(text.stdout, /ainda esta baixando. A versao atual continua no ar/);
+    assert.doesNotMatch(text.stdout, /atualizada com sucesso/);
+    assert.deepEqual(JSON.parse(json.stdout), accepted);
+  });
+});
+
 test('project image, autoscaling and instances commands call their project operation endpoints', async () => {
   const calls = [];
 
