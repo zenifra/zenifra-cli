@@ -6051,6 +6051,10 @@ async function handleProjectImageSet(session, flags) {
   });
 
   if (flags.json) return printJson(payload);
+  if (payload?.code === 'IMAGE_DOWNLOAD_IN_PROGRESS') {
+    process.stdout.write('A nova imagem ainda esta baixando. A versao atual continua no ar e sera trocada assim que o download terminar.\n');
+    return;
+  }
   process.stdout.write('Imagem atualizada com sucesso.\n');
 }
 
